@@ -1,7 +1,7 @@
 import express from 'express' ; 
-import isAuth from '../middleware/auth.middleware';
-import { addItem, editFoodItem } from '../controllers/items.controller';
-import { upload } from '../middleware/multer.middleware';
+import isAuth from '../middleware/auth.middleware.js';
+import { addItem, editFoodItem } from '../controllers/items.controller.js';
+import { upload } from '../middleware/multer.middleware.js';
 
 const foodItemRouter = express.Router() ; 
 
