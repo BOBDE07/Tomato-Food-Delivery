@@ -6,6 +6,7 @@ import authRouter from './src/routes/auth.route.js';
 import userRouter from './src/routes/user.route.js';
 import restaurantRouter from './src/routes/restaurant.route.js';
 import foodItemRouter from './src/routes/foodItems.route.js';
+import orderRouter from './src/routes/order.route.js';
 
 
 const app = express() ;
@@ -20,6 +21,7 @@ app.use('/api/auth' , authRouter) ;
 app.use("/api/user", userRouter) ; 
 app.use('/api/restaurant' , restaurantRouter) ;
 app.use('/api/foodItem' , foodItemRouter) ;
+app.use('/api/order' , orderRouter) ;
 
 app.get('/', (req, res) => {
     res.send('Backend is Running.')
