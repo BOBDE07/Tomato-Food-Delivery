@@ -203,8 +203,52 @@ const deleteFoodItem = async (req, res) => {
     }
 };
 
-export { 
-    addItem, 
-    editFoodItem, 
-    deleteFoodItem 
+const getFoodItemByCity = async (req, res) => {
+    try {
+        const { city } = req.params;
+
+        if (!city) {
+            return res.status(400).json({
+                success: false,
+                message: 'City is required.'
+            });
+        }
+
+        const restaurant = await Restaurant.find({
+            city: { $regex: new RegExp(`^${city}$`, "i") }
+        }).populate('items')
+
+        if (!restaurant) {
+            return res.status(400).json({
+                success: false,
+                message: 'Restaurant not found.'
+            });
+        }
+
+        const restaurantIds = restaurant.map((restaurant) => restaurant._id)
+
+        const items = await FoodItem.find({ restaurant: { $in: restaurantIds } })
+        return res.status(200).json({
+            success: true,
+            items
+        })
+
+
+    } catch (error) {
+        console.log('Error while getting items by city: ', error);
+        return res.status(500).json({
+            success: false,
+            message: `Error while getting items by city: ${message.error}`
+        });
+
+    }
+}
+
+// Rating and review controller on food item and restaurant
+
+export {
+    addItem,
+    editFoodItem,
+    deleteFoodItem,
+    getFoodItemByCity
 };
