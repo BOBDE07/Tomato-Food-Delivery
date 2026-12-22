@@ -1,4 +1,4 @@
-import { v2 as cloudinary } from 'cloudinary'
+import { v2 as cloudinary } from "cloudinary";
 import fs from 'fs' 
 
 cloudinary.config({
@@ -7,16 +7,25 @@ cloudinary.config({
     api_secret: process.env.CLOUDINARY_API_SECRET 
 }) ; 
 
-const uploadOnCloudinary = async ( file ) =>{
+
+const uploadOnCloudinary = async (localFilePath) =>{
     try {
-        const result = await cloudinary.uploader.upload(file) ;
-        fs.unlinkSync(file) ; 
-        return result.secure_url ;
+        if(!localFilePath) return null ; 
+
+        // upload the file on cloudinary 
+        const response = await cloudinary.uploader.upload(localFilePath, {
+            resource_type: "auto"  
+        } )
+
+        // file has been uploaded successfully 
+        // console.log("file is uploaded on cloudinary.", response.url ) ; 
+        fs.unlinkSync(localFilePath) // remove the locally saved temparary file after successful upload   fs.
+        return response ;
+        
     } catch (error) {
-        fs.unlinkSync(file) ;
-        console.log('Error while uploading image on cloudinary.',error) ;
+        fs.unlinkSync(localFilePath)  // remove the locally saved temparary file as the upload operation failed
+        return null 
     }
 }
 
 export default uploadOnCloudinary ;
-
