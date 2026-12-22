@@ -1,0 +1,30 @@
+import 'dotenv/config'
+import express from 'express' ; 
+import connectDB from './src/config/db.js';
+import cookieParser from 'cookie-parser';
+import authRouter from './src/routes/auth.route.js';
+import restaurantRouter from './src/routes/restaurant.route.js';
+import foodItemRouter from './src/routes/foodItems.route.js';
+
+
+const app = express() ;
+const PORT = process.env.PORT || 4000 ; 
+
+// middleware 
+app.use(cookieParser() ) ;
+app.use(express.json() ) ; 
+
+
+app.use('/api/auth' , authRouter)
+app.use('/api/restaurant' , restaurantRouter)
+app.use('/api/foodItem' , foodItemRouter)
+
+app.get('/', (req, res) => {
+    res.send('Backend is Running.')
+}) ; 
+
+app.listen(PORT , () =>{
+    connectDB()
+    console.log(`Server is ruuning on port: ${PORT}`);
+    
+}) ;
