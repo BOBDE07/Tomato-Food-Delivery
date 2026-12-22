@@ -1,33 +1,62 @@
-import mongoose from 'mongoose' ; 
+import mongoose from "mongoose";
 
-const foodItemSchema = new mongoose.Schema({
-    foodName :{
-        type: String, 
-        required: true ,
-    }, 
-    foodImage: {
-        type: String , 
-        required: true ,
-    }, 
-    restaurant: {
-        type: mongoose.Schema.Types.ObjectId , 
-        ref: "Restaurant"
-    }, 
-    category: {
-        type: String, 
-        enum : [ "Pizza" , "Burgers" , "North Indian", "South Indian", "Sandwiches" , "Chinese", "Fast Food", "Breads" , "Main course" , "Starters"] ,
-        required: true , 
+const foodItemSchema = new mongoose.Schema(
+    {
+        foodName: {
+            type: String,
+            required: true,
+            trim: true,
+        },
+        description: {
+            type: String,
+            trim: true,
+            default: "",
+        },
+        foodImage: {
+            type: String,
+            required: true,
+        },
+        foodImagePublicId: {
+            type: String,
+        },
+        restaurant: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Restaurant",
+            required: true,
+            index: true,
+        },
+        category: {
+            type: String,
+            enum: [
+                "Pizza",
+                "Burgers",
+                "North Indian",
+                "South Indian",
+                "Sandwiches",
+                "Chinese",
+                "Fast Food",
+                "Breads",
+                "Main Course",
+                "Starters",
+            ],
+            required: true,
+        },
+        foodPrice: {
+            type: Number,
+            min: 0,
+            required: true,
+        },
+        foodType: {
+            type: String,
+            enum: ["Veg", "Non Veg"],
+            required: true,
+        },
+        isAvailable: {
+            type: Boolean,
+            default: true,
+        },
     },
-    foodPrice: {
-        type: Number , 
-        min: 35 , 
-        required: true ,
-    },
-    foodType: {
-        type: String , 
-        enum : ['Non Veg' , 'Veg' ] ,
-        required: true
-    }
-} , { timestamps : true }) ; 
+    { timestamps: true }
+);
 
-export const FoodItem = mongoose.model('FoodItem' , foodItemSchema) ;
+export const FoodItem = mongoose.model("FoodItem", foodItemSchema);
