@@ -7,6 +7,7 @@ import userRouter from './src/routes/user.route.js';
 import restaurantRouter from './src/routes/restaurant.route.js';
 import foodItemRouter from './src/routes/foodItems.route.js';
 import orderRouter from './src/routes/order.route.js';
+import deliveryBoyRouter from './src/routes/deliveryBoy.route.js';
 
 
 const app = express() ;
@@ -22,6 +23,7 @@ app.use("/api/user", userRouter) ;
 app.use('/api/restaurant' , restaurantRouter) ;
 app.use('/api/foodItem' , foodItemRouter) ;
 app.use('/api/order' , orderRouter) ;
+app.use('/api/deliveryBoy' , deliveryBoyRouter )
 
 app.get('/', (req, res) => {
     res.send('Backend is Running.')

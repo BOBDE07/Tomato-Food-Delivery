@@ -199,6 +199,7 @@ const orderSchema = new mongoose.Schema(
                     Array.isArray(orders) && orders.length > 0,
                 message: "Order must include at least one restaurant order",
             },
+            enum: ['placed', 'preparing', 'ready', 'assigned', 'reached_restaurant', 'picked_up', 'on_the_way', 'reached_customer', 'delivered', 'cancelled']
         },
     },
     { timestamps: true }
