@@ -1,51 +1,224 @@
-import mongoose from 'mongoose' ; 
+import mongoose from "mongoose";
 
-const restaurantOrderItemSchema = new mongoose.Schema({
-    item: {
-        type: mongoose.Schema.Types.ObjectId,
-        ref:"FoodItem",
-        required: true 
-    } , 
-    name: String ,
-    price:Number , 
-    qauntity: Number 
-} , { timestamps: true})
+export const ORDER_STATUSES = [
+    "placed",
+    "confirmed",
+    "preparing",
+    "ready",
+    "out_for_delivery",
+    "delivered",
+    "cancelled",
+];
 
-const restaurantOrderShema = new mongoose.Schema({ 
-    restaurant : {
-        type: mongoose.Schema.Types.ObjectId , 
-        ref:"Restaurant" 
-    }, 
-    owner: {
-        type: mongoose.Schema.Types.ObjectId , 
-        ref:"User" 
-    }, 
-    subTotal: Number, 
-    restaurantOrderItem: [restaurantOrderItemSchema]
+export const PAYMENT_METHODS = ["COD", "ONLINE"];
 
-} ,{ timestamps: true })
+export const PAYMENT_STATUSES = ["pending", "paid", "failed", "refunded"];
 
-const orderSchema = new mongoose.Schema({
-    user: {
-        type: mongoose.Schema.Types.ObjectId,
-        ref:"User",
-        required: true  
+const restaurantOrderItemSchema = new mongoose.Schema(
+    {
+        item: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "FoodItem",
+            required: true,
+        },
+        name: {
+            type: String,
+            required: true,
+            trim: true,
+        },
+        image: {
+            type: String,
+            trim: true,
+        },
+        price: {
+            type: Number,
+            required: true,
+            min: [0, "Item price cannot be negative"],
+        },
+        quantity: {
+            type: Number,
+            required: true,
+            min: [1, "Quantity must be at least 1"],
+            validate: {
+                validator: Number.isInteger,
+                message: "Quantity must be a whole number",
+            },
+        },
     },
-    paymentMethod:{
-        type:String , 
-        enum: ['Cash on Delivery(COD)' , 'Online'] ,
-        required: true ,
-    }, 
-    deliveryAddress: {
-        text: String,
-        latitude: Number , 
-        longitude: NUmber 
-    },
-    totalAmount: {
-        type: Number ,
-        default: 0 ,
-    },
-    restaurantOrder:[restaurantOrderShema]
-} , { timestamps: true }) ; 
+    { _id: false }
+);
 
-export const Order = mongoose.model('Order' , orderSchema)
+const statusHistorySchema = new mongoose.Schema(
+    {
+        status: {
+            type: String,
+            enum: ORDER_STATUSES,
+            required: true,
+        },
+        updatedBy: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "User",
+        },
+        updatedAt: {
+            type: Date,
+            default: Date.now,
+        },
+    },
+    { _id: false }
+);
+
+const restaurantOrderSchema = new mongoose.Schema(
+    {
+        restaurant: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Restaurant",
+            required: true,
+        },
+        owner: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "User",
+            required: true,
+        },
+        items: {
+            type: [restaurantOrderItemSchema],
+            required: true,
+            validate: {
+                validator: (items) => Array.isArray(items) && items.length > 0,
+                message: "A restaurant order must contain at least one item",
+            },
+        },
+        subTotal: {
+            type: Number,
+            required: true,
+            min: [0, "Subtotal cannot be negative"],
+        },
+        status: {
+            type: String,
+            enum: ORDER_STATUSES,
+            default: "placed",
+        },
+        deliveryPartner: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "User",
+            default: null,
+        },
+        deliveryOtpHash: {
+            type: String,
+            select: false,
+        },
+        deliveryOtpExpiresAt: {
+            type: Date,
+            select: false,
+        },
+        deliveredAt: {
+            type: Date,
+            default: null,
+        },
+        statusHistory: {
+            type: [statusHistorySchema],
+            default: [{ status: "placed" }],
+        },
+    },
+    { timestamps: true }
+);
+
+const deliveryAddressSchema = new mongoose.Schema(
+    {
+        text: {
+            type: String,
+            required: true,
+            trim: true,
+        },
+        location: {
+            type: {
+                type: String,
+                enum: ["Point"],
+                default: "Point",
+                required: true,
+            },
+            coordinates: {
+                type: [Number], // [longitude, latitude]
+                required: true,
+                validate: {
+                    validator: (coords) =>
+                        Array.isArray(coords) &&
+                        coords.length === 2 &&
+                        coords[0] >= -180 &&
+                        coords[0] <= 180 &&
+                        coords[1] >= -90 &&
+                        coords[1] <= 90,
+                    message:
+                        "Coordinates must be [longitude, latitude] within valid ranges",
+                },
+            },
+        },
+    },
+    { _id: false }
+);
+
+const orderSchema = new mongoose.Schema(
+    {
+        user: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "User",
+            required: true,
+        },
+        paymentMethod: {
+            type: String,
+            enum: PAYMENT_METHODS,
+            required: true,
+        },
+        paymentStatus: {
+            type: String,
+            enum: PAYMENT_STATUSES,
+            default: "pending",
+        },
+        paymentId: {
+            type: String,
+            default: null,
+        },
+        deliveryAddress: {
+            type: deliveryAddressSchema,
+            required: true,
+        },
+        deliveryFee: {
+            type: Number,
+            default: 0,
+            min: [0, "Delivery fee cannot be negative"],
+        },
+        totalAmount: {
+            type: Number,
+            required: true,
+            min: [0, "Total amount cannot be negative"],
+        },
+        restaurantOrders: {
+            type: [restaurantOrderSchema],
+            required: true,
+            validate: {
+                validator: (orders) =>
+                    Array.isArray(orders) && orders.length > 0,
+                message: "Order must include at least one restaurant order",
+            },
+        },
+    },
+    { timestamps: true }
+);
+
+orderSchema.index({ user: 1, createdAt: -1 });
+
+orderSchema.index({
+    "restaurantOrders.restaurant": 1,
+    "restaurantOrders.status": 1,
+    createdAt: -1,
+});
+
+orderSchema.index({ "restaurantOrders.owner": 1, createdAt: -1 });
+
+orderSchema.index({
+    "restaurantOrders.deliveryPartner": 1,
+    "restaurantOrders.status": 1,
+});
+
+orderSchema.index({ "deliveryAddress.location": "2dsphere" });
+
+export const Order = mongoose.model("Order", orderSchema);
