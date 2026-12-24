@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { DeliveryBoy } from '../models/deliveryBoy.model.js';
 import { Order } from "../models/order.model.js"
+import { getIO } from '../socket/index.js';
 
 const DEFAULT_DELIVERY_FEE = 40;
 
@@ -421,7 +422,6 @@ const acceptDeliveryOrder = async (req, res) => {
         lockedRiderId = rider._id;
 
         // STEP 2: Atomically claim the restaurant sub-order ONLY if no rider has claimed it yet
-        // Double-check your order.model.js field name (deliveryPartner vs deliveryBoy) and status enum
         const updatedOrder = await Order.findOneAndUpdate(
             {
                 _id: orderId,
@@ -471,12 +471,36 @@ const acceptDeliveryOrder = async (req, res) => {
 
         const claimedSubOrder = updatedOrder.restaurantOrders.id(restaurantOrderId);
 
-        // Hook for Socket.io (next phase):
-        // 1. Notify customer + restaurant with rider details
-        //    io.to(`order:${orderId}`).emit('order:rider-assigned', { riderId: rider._id, ... });
-        //    io.to(`restaurant:${claimedSubOrder.restaurant._id}`).emit('order:rider-assigned', ...);
-        // 2. Dismiss the offer popup for all other riders who received the broadcast
-        //    io.to(`offer:${restaurantOrderId}`).emit('order:offer-closed', { restaurantOrderId });
+        // STEP 4: Emit real-time Socket.io events (wrapped so socket errors never fail the HTTP response)
+        try {
+            const io = getIO();
+            const offerRoom = `offer:${restaurantOrderId}`;
+
+            // 1. Notify customer + restaurant in the delivery tracking room
+            io.to(`delivery:${restaurantOrderId}`).emit('rider_assigned', {
+                orderId: updatedOrder._id,
+                restaurantOrderId,
+                status: 'assigned',
+                rider: {
+                    id: rider._id,
+                    userId,
+                    vehicleType: rider.vehicleType,
+                    vehicleNumber: rider.vehicleNumber,
+                    currentLocation: rider.currentLocation,
+                },
+                assignedAt: new Date(),
+            });
+
+            // 2. Dismiss the offer popup for all other nearby riders and clean up the offer room
+            io.to(offerRoom).emit('order_offer_closed', {
+                orderId: updatedOrder._id,
+                restaurantOrderId,
+                reason: 'assigned',
+            });
+            io.in(offerRoom).socketsLeave(offerRoom);
+        } catch (socketError) {
+            console.error('Socket emit failed in acceptDeliveryOrder:', socketError.message);
+        }
 
         return res.status(200).json({
             success: true,
@@ -713,13 +737,19 @@ const updateDeliveryStatus = async (req, res) => {
             deliveryBoy.activeRestaurantOrderId
         );
 
-        // Hook for Socket.io (next phase):
-        // io.to(`order:${updatedOrder._id}`).emit('order:status-updated', {
-        //   restaurantOrderId: updatedSubOrder._id,
-        //   status: updatedSubOrder.status,
-        //   message: STATUS_MESSAGES[nextStatus],
-        //   updatedAt: now,
-        // });
+        // 4. Emit real-time status update to the delivery tracking room
+        try {
+            const io = getIO();
+            io.to(`delivery:${updatedSubOrder._id}`).emit('delivery_status_updated', {
+                orderId: updatedOrder._id,
+                restaurantOrderId: updatedSubOrder._id,
+                status: updatedSubOrder.status,
+                message: STATUS_MESSAGES[nextStatus],
+                updatedAt: now,
+            });
+        } catch (socketError) {
+            console.error('Socket emit failed in updateDeliveryStatus:', socketError.message);
+        }
 
         return res.status(200).json({
             success: true,
@@ -746,7 +776,7 @@ const updateDeliveryStatus = async (req, res) => {
             message: 'Internal server error while updating delivery status.',
         });
     }
-}
+};
 
 const completeDelivery = async (req, res) => {
     try {
@@ -886,8 +916,9 @@ const completeDelivery = async (req, res) => {
         const anyDelivered = updatedOrder.restaurantOrders.some(
             (sub) => sub.status === 'delivered'
         );
+        const orderCompleted = allSubOrdersFinished && anyDelivered;
 
-        if (allSubOrdersFinished && anyDelivered) {
+        if (orderCompleted) {
             const parentUpdates = { status: 'delivered' };
             if (
                 updatedOrder.paymentMethod === 'cod' &&
@@ -924,11 +955,24 @@ const completeDelivery = async (req, res) => {
             }
         ).lean();
 
-        // Hook for Socket.io (next phase):
-        // io.to(`order:${updatedOrder._id}`).emit('order:delivered', {
-        //   restaurantOrderId: deliveryBoy.activeRestaurantOrderId,
-        //   deliveredAt: now,
-        // });
+        // 8. Emit real-time completion event and close out the tracking room
+        try {
+            const io = getIO();
+            const room = `delivery:${deliveryBoy.activeRestaurantOrderId}`;
+
+            io.to(room).emit('delivery_completed', {
+                orderId: updatedOrder._id,
+                restaurantOrderId: deliveryBoy.activeRestaurantOrderId,
+                status: 'delivered',
+                deliveredAt: now,
+                orderCompleted,
+            });
+
+            // Disconnect all sockets from this delivery room after notifying them
+            io.in(room).socketsLeave(room);
+        } catch (socketError) {
+            console.error('Socket emit failed in completeDelivery:', socketError.message);
+        }
 
         return res.status(200).json({
             success: true,

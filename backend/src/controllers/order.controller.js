@@ -6,6 +6,7 @@ import {
 } from "../models/order.model.js";
 import { Restaurant } from "../models/restaurant.model.js";
 import { FoodItem } from "../models/foodItem.model.js";
+import { getIO } from '../socket/index.js' ;
 
 const ACTIVE_STATUSES = [
     "placed",
@@ -26,6 +27,15 @@ const ALLOWED_STATUS_TRANSITIONS = {
     delivered: [],
     cancelled: [],
 };
+
+const RIDER_ONLY_STATUSES = [
+    "assigned",
+    "picked_up",
+    "out_for_delivery",
+    "reached_customer",
+    "delivered",
+];
+const NEARBY_RIDER_RADIUS_METERS = 5000; // 5 km
 
 const parsePagination = (query) => {
     const page = Math.max(1, parseInt(query.page, 10) || 1);
