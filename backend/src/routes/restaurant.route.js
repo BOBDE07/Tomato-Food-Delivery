@@ -13,7 +13,7 @@ restaurantRouter.post(
     "/create-edit",
     isAuth,
     authorizeRoles("owner"),
-    upload.single("image"),
+    upload.single("restaurantImage"),
     createEditRestaurant
 );
 

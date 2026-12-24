@@ -10,7 +10,7 @@ import foodItemRouter from './src/routes/foodItems.route.js';
 import orderRouter from './src/routes/order.route.js';
 import deliveryBoyRouter from './src/routes/deliveryBoy.route.js';
 
-
+connectDB() 
 const app = express() ;
 const PORT = process.env.PORT || 4000 ; 
 
@@ -37,8 +37,8 @@ app.get('/', (req, res) => {
     res.send('Backend is Running.')
 }) ; 
 
-app.listen(PORT , () =>{
-    connectDB()
-    console.log(`Server is ruuning on port: ${PORT}`);
+// app.listen(PORT , () =>{
+//     connectDB()
+//     console.log(`Server is ruuning on port: ${PORT}`);
     
-}) ;
+// }) ;

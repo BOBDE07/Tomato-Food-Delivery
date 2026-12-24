@@ -33,6 +33,7 @@ const createEditRestaurant = async (req, res) => {
             }
 
             const uploadedImage = await uploadOnCloudinary(req.file.path);
+            console.log("REQ FILE:", req.file);
             if (!uploadedImage) {
                 return res.status(500).json({
                     success: false,
@@ -69,6 +70,7 @@ const createEditRestaurant = async (req, res) => {
 
         if (req.file) {
             const uploadedImage = await uploadOnCloudinary(req.file.path);
+            // console.log("REQ FILE:", req.file);
             if (!uploadedImage) {
                 return res.status(500).json({
                     success: false,
