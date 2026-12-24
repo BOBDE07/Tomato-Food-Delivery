@@ -5,7 +5,7 @@ import {
     PAYMENT_METHODS,
 } from "../models/order.model.js";
 import { Restaurant } from "../models/restaurant.model.js";
-import { FoodItem } from "../models/foodItem.model.js";
+import { FoodItem } from "../models/foodItems.model.js";
 import { getIO } from '../socket/index.js' ;
 
 const ACTIVE_STATUSES = [

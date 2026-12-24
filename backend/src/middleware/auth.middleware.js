@@ -1,7 +1,7 @@
 import jwt from "jsonwebtoken";
 import { User } from "../models/user.model.js";
 
-const isAuth = async (req, res, next) => {
+export const isAuth = async (req, res, next) => {
     try {
         if (!process.env.JWT_SECRET_KEY) {
             console.error("FATAL: JWT_SECRET_KEY is not defined in environment.");
@@ -84,5 +84,3 @@ export const authorizeRoles = (...allowedRoles) => {
         return next();
     };
 };
-
-export default isAuth;

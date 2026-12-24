@@ -1,5 +1,5 @@
 import express from "express";
-import isAuth, { authorizeRoles } from "../middleware/auth.middleware.js";
+import { isAuth,  authorizeRoles } from "../middleware/auth.middleware.js";
 import {
     placeOrder,
     getUserOrder,

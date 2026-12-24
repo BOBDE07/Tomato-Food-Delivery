@@ -1,7 +1,7 @@
 import { Server } from 'socket.io';
 import jwt from 'jsonwebtoken';
-import DeliveryBoy from '../models/deliveryBoy.model.js';
-import Order from '../models/order.model.js';
+import {DeliveryBoy} from '../models/deliveryBoy.model.js';
+import { verifyOrderParticipant } from '../utils/orderAccess.util.js';
 
 let io;
 
@@ -29,7 +29,13 @@ export const initSocket = (httpServer) => {
       }
 
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
-      socket.user = decoded; // { id / _id, role }
+      const userId = decoded.id || decoded._id || decoded.userId;
+
+      if (!userId) {
+        return next(new Error('Authentication error: Invalid token payload'));
+      }
+
+      socket.user = { ...decoded, id: userId };
       next();
     } catch (err) {
       next(new Error('Authentication error: Invalid token'));
@@ -38,7 +44,7 @@ export const initSocket = (httpServer) => {
 
   // 2. Connection & Event Handlers
   io.on('connection', (socket) => {
-    const userId = socket.user.id || socket.user._id || socket.user.userId;
+    const userId = socket.user.id;
     const userRole = socket.user.role;
 
     // Personal room for direct pushes (delivery offers, cancellation alerts, notifications)
@@ -46,64 +52,45 @@ export const initSocket = (httpServer) => {
     console.log(`Socket connected: ${socket.id} (${userRole}: ${userId})`);
 
     // Join a specific delivery tracking room
-    socket.on('join_delivery_room', async ({ orderId, restaurantOrderId }) => {
+    socket.on('join_delivery_room', async (payload = {}) => {
       try {
-        if (!orderId || !restaurantOrderId) {
+        const { orderId, restaurantOrderId } = payload;
+        if (!restaurantOrderId) {
           return socket.emit('tracking_error', {
-            message: 'orderId and restaurantOrderId are required',
+            message: 'restaurantOrderId is required',
           });
         }
 
-        // Verify the order exists and user is allowed to watch it
-        const order = await Order.findById(orderId).select('user restaurantOrders');
-        if (!order) {
-          return socket.emit('tracking_error', { message: 'Order not found' });
-        }
+        const access = await verifyOrderParticipant({
+          userId,
+          userRole,
+          orderId,
+          restaurantOrderId,
+        });
 
-        const subOrder = order.restaurantOrders.id(restaurantOrderId);
-        if (!subOrder) {
-          return socket.emit('tracking_error', { message: 'Restaurant order not found' });
-        }
-
-        const isCustomer = order.user.toString() === userId.toString();
-        const isOwner =
-          userRole === 'owner' &&
-          Boolean(subOrder.owner && subOrder.owner.toString() === userId.toString());
-
-        // deliveryPartner stores the DeliveryBoy document _id, not the User _id
-        let isAssignedRider = false;
-        if (userRole === 'deliveryBoy' && subOrder.deliveryPartner) {
-          const riderProfile = await DeliveryBoy.findOne({ user: userId })
-            .select('_id')
-            .lean();
-          isAssignedRider = Boolean(
-            riderProfile &&
-              subOrder.deliveryPartner.toString() === riderProfile._id.toString()
-          );
-        }
-
-        if (!isCustomer && !isAssignedRider && !isOwner) {
-          return socket.emit('tracking_error', {
-            message: 'Not authorized to track this delivery',
-          });
+        if (!access.allowed) {
+          return socket.emit('tracking_error', { message: access.reason });
         }
 
         const room = `delivery:${restaurantOrderId}`;
         socket.join(room);
         socket.emit('joined_delivery_room', { room, restaurantOrderId });
       } catch (error) {
-        socket.emit('tracking_error', { message: 'Failed to join tracking room' });
+        socket.emit('tracking_error', {
+          message: 'Failed to join tracking room',
+        });
       }
     });
 
     // Rider pushes live GPS coordinates
-    socket.on('rider_location_update', async ({ restaurantOrderId, longitude, latitude }) => {
+    socket.on('rider_location_update', async (payload = {}) => {
       if (userRole !== 'deliveryBoy') {
         return socket.emit('tracking_error', {
           message: 'Only delivery riders can emit location',
         });
       }
 
+      const { restaurantOrderId, longitude, latitude } = payload;
       const lng = Number(longitude);
       const lat = Number(latitude);
 
@@ -155,9 +142,9 @@ export const initSocket = (httpServer) => {
       }
     });
 
-    socket.on('leave_delivery_room', ({ restaurantOrderId }) => {
-      if (restaurantOrderId) {
-        socket.leave(`delivery:${restaurantOrderId}`);
+    socket.on('leave_delivery_room', (payload = {}) => {
+      if (payload.restaurantOrderId) {
+        socket.leave(`delivery:${payload.restaurantOrderId}`);
       }
     });
 
@@ -171,7 +158,9 @@ export const initSocket = (httpServer) => {
 
 export const getIO = () => {
   if (!io) {
-    throw new Error('Socket.io not initialized. Call initSocket(httpServer) first.');
+    throw new Error(
+      'Socket.io not initialized. Call initSocket(httpServer) first.'
+    );
   }
   return io;
 };

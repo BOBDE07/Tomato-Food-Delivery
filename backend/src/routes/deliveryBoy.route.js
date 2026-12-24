@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { isAuth, authorizeRoles } from '../middlewares/auth.middleware.js';
+import { isAuth, authorizeRoles } from '../middleware/auth.middleware.js';
 import {
   registerDeliveryBoy,
   getDeliveryBoyProfile,

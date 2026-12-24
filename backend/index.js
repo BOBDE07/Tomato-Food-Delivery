@@ -15,7 +15,7 @@ const app = express() ;
 const PORT = process.env.PORT || 4000 ; 
 
 const httpServer = http.createServer(app) ;
-initSocket(httpServer) ;
+// initSocket(httpServer) ;
 
 httpServer.listen(PORT, () => {
   console.log(`Server + Socket.io running on port ${PORT}`);
