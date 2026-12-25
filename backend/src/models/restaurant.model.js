@@ -6,6 +6,8 @@ const restaurantSchema = new mongoose.Schema(
             type: String,
             required: true,
             trim: true,
+            minlength: 3,
+            maxlength: 100,
         },
         owner: {
             type: mongoose.Schema.Types.ObjectId,
@@ -35,6 +37,7 @@ const restaurantSchema = new mongoose.Schema(
             type: String,
             required: true,
             trim: true,
+            maxlength: 300,
         },
         items: [
             {
@@ -46,6 +49,10 @@ const restaurantSchema = new mongoose.Schema(
             type: Boolean,
             default: true,
         },
+        isDeleted: {
+            type: Boolean,
+            default: false,
+        }
     },
     { timestamps: true }
 );

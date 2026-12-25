@@ -1,31 +1,53 @@
 import express from "express";
-import { isAuth,  authorizeRoles } from "../middleware/auth.middleware.js";
 import {
-    createEditRestaurant,
+    createRestaurant,
+    editRestaurant,
     deleteRestaurant,
-    getRestaurantByCity,
+    getRestaurant,
+    getAllRestaurantByCity
 } from "../controllers/restaurant.controller.js";
+
+import { isAuth, authorizeRoles } from "../middleware/auth.middleware.js";
 import { upload } from "../middleware/multer.middleware.js";
 
 const restaurantRouter = express.Router();
 
 restaurantRouter.post(
-    "/create-edit",
+    "/create",
     isAuth,
     authorizeRoles("owner"),
     upload.single("restaurantImage"),
-    createEditRestaurant
+    createRestaurant
 );
 
+restaurantRouter.put(
+    "/edit/:_id",
+    isAuth,
+    authorizeRoles("owner"),
+    upload.single("restaurantImage"),
+    editRestaurant
+);
+
+
+// Get restaurant by ID (Public)
+restaurantRouter.get(
+    "/:_id",
+    getRestaurant
+);
+
+// Get all restaurants by city (Public)
+restaurantRouter.get(
+    "/city/:city",
+    getAllRestaurantByCity
+);
+
+// Delete restaurant
 restaurantRouter.delete(
-    "/delete",
+    "/delete/:_id",
     isAuth,
     authorizeRoles("owner"),
     deleteRestaurant
 );
-
-restaurantRouter.get('/get-by-city/:city', isAuth , getRestaurantByCity)
-
 
 
 export default restaurantRouter;
