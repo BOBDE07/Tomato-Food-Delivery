@@ -1,35 +1,47 @@
-import express from "express";
-import { isAuth,  authorizeRoles } from "../middleware/auth.middleware.js";
+import { Router } from "express";
+
 import {
-    addItem,
-    editFoodItem,
+    addFoodItem,
+    updateFoodItem,
     deleteFoodItem,
-} from "../controllers/items.controller.js";
+    getFoodItems,
+} from "../controllers/foodItems.controller.js";
+
+import { isAuth, authorizeRoles } from "../middleware/auth.middleware.js";
 import { upload } from "../middleware/multer.middleware.js";
 
-const foodItemRouter = express.Router();
+const foodItemRouter = Router();
 
+// Add food item
 foodItemRouter.post(
-    "/add-item",
+    "/:restaurantId/food-items",
     isAuth,
     authorizeRoles("owner"),
-    upload.single("image"),
-    addItem
+    upload.single("foodImage"),
+    addFoodItem
 );
 
+// Get food items
+foodItemRouter.get(
+    "/:restaurantId/food-items",
+    getFoodItems
+);
+
+// Update food item
 foodItemRouter.patch(
-    "/edit-item/:itemId",
+    "/:restaurantId/food-items/:foodItemId",
     isAuth,
     authorizeRoles("owner"),
-    upload.single("image"),
-    editFoodItem
+    upload.single("foodImage"),
+    updateFoodItem
 );
 
+// Delete food item
 foodItemRouter.delete(
-    "/delete-item/:itemId",
+    "/:restaurantId/food-items/:foodItemId",
     isAuth,
     authorizeRoles("owner"),
     deleteFoodItem
 );
 
-export default foodItemRouter;
+export default foodItemRouter ;
