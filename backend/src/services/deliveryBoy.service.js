@@ -1,28 +1,48 @@
-import { DeliveryBoy } from '../models/deliveryBoy.model.js';
 
-export const findNearbyDeliveryBoys = async (
-    restaurantCoordinates, // [longitude, latitude]
-    maxDistanceInMeters = 5000
+import { DeliveryBoy } from "../models/deliveryBoy.model.js";
+
+/**
+ * Find verified and available delivery partners
+ * within a specified radius.
+ *
+ * @param {Number} longitude
+ * @param {Number} latitude
+ * @param {Number} radiusInMeters
+ */
+export const getNearbyDeliveryBoys = async (
+    longitude,
+    latitude,
+    radiusInMeters = 5000
 ) => {
-    // Ignore riders whose GPS hasn't updated in the last 10 minutes (stale/dead app)
-    const staleCutoff = new Date(Date.now() - 10 * 60 * 1000);
+    if (
+        !Number.isFinite(longitude) ||
+        !Number.isFinite(latitude) ||
+        longitude < -180 ||
+        longitude > 180 ||
+        latitude < -90 ||
+        latitude > 90 ||
+        !Number.isFinite(radiusInMeters) ||
+        radiusInMeters <= 0
+    ) {
+        throw new Error("Invalid location or search radius.");
+    }
 
-    return DeliveryBoy.find({
-        availabilityStatus: 'available',
+    const deliveryBoys = await DeliveryBoy.find({
+        isVerified: true,
+        availabilityStatus: "available",
         activeOrder: null,
-        // isVerified: true, // uncomment once you add admin verification
-        lastLocationUpdatedAt: { $gte: staleCutoff },
         currentLocation: {
             $near: {
                 $geometry: {
-                    type: 'Point',
-                    coordinates: restaurantCoordinates,
+                    type: "Point",
+                    coordinates: [longitude, latitude],
                 },
-                $maxDistance: maxDistanceInMeters,
+                $maxDistance: radiusInMeters,
             },
         },
     })
-        .select('_id user currentLocation rating')
-        .limit(10) // cap broadcast so you don't spam 200 riders in dense areas
-        .lean();
+        .select("user vehicleType currentLocation rating totalDeliveries")
+        .populate("user", "fullName phone");
+
+    return deliveryBoys;
 };

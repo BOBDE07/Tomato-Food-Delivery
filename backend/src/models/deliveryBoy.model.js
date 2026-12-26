@@ -1,27 +1,30 @@
-import mongoose from 'mongoose';
 
-// Separate GeoJSON schema so currentLocation stays undefined until the rider
-// sends their first real GPS ping (avoids MongoDB 2dsphere errors on empty coords)
+import mongoose from "mongoose";
+
+// GeoJSON Point schema
+// Location remains undefined until the first valid GPS update.
 const geoPointSchema = new mongoose.Schema(
     {
         type: {
             type: String,
-            enum: ['Point'],
+            enum: ["Point"],
             required: true,
-            default: 'Point',
+            default: "Point",
         },
         coordinates: {
-            type: [Number], // [longitude, latitude]
+            type: [Number],
             required: true,
             validate: {
                 validator: (coords) =>
                     Array.isArray(coords) &&
                     coords.length === 2 &&
+                    coords.every(Number.isFinite) &&
                     coords[0] >= -180 &&
                     coords[0] <= 180 &&
                     coords[1] >= -90 &&
                     coords[1] <= 90,
-                message: 'Coordinates must be [longitude, latitude] within valid bounds',
+                message:
+                    "Coordinates must be [longitude, latitude] within valid bounds.",
             },
         },
     },
@@ -30,89 +33,147 @@ const geoPointSchema = new mongoose.Schema(
 
 const deliveryBoySchema = new mongoose.Schema(
     {
+        // Links delivery partner to the existing User account.
         user: {
             type: mongoose.Schema.Types.ObjectId,
-            ref: 'User',
+            ref: "User",
             required: true,
             unique: true,
         },
+
+        // Vehicle information
         vehicleType: {
             type: String,
-            enum: ['bike', 'scooter', 'bicycle', 'ev'],
+            enum: ["bike", "scooter", "bicycle", "ev"],
             required: true,
+            lowercase: true,
+            trim: true,
         },
+
         vehicleNumber: {
             type: String,
             trim: true,
             uppercase: true,
             required: function () {
-                return this.vehicleType !== 'bicycle';
+                return this.vehicleType !== "bicycle";
             },
         },
+
         licenseNumber: {
             type: String,
             trim: true,
             uppercase: true,
         },
+
+        // Admin verification
         isVerified: {
             type: Boolean,
-            default: false, // flip to true via admin or default true while testing locally
+            default: false,
         },
+
+        // Rider availability
         availabilityStatus: {
             type: String,
-            enum: ['offline', 'available', 'busy'],
-            default: 'offline',
+            enum: ["offline", "available", "busy"],
+            default: "offline",
         },
+
+        // Latest GPS location
         currentLocation: {
             type: geoPointSchema,
             default: undefined,
         },
+
         lastLocationUpdatedAt: {
             type: Date,
             default: null,
         },
-        // Tracks the order currently assigned to this rider (null when free)
+
+        // Currently assigned parent Order.
+        // Null means the rider has no active order.
         activeOrder: {
             type: mongoose.Schema.Types.ObjectId,
-            ref: 'Order',
+            ref: "Order",
             default: null,
         },
-        // Points to the specific restaurantOrders subdocument inside activeOrder
-        activeRestaurantOrderId: {
-            type: mongoose.Schema.Types.ObjectId,
-            default: null,
-        },
+
+        // Delivery statistics
         totalDeliveries: {
             type: Number,
             default: 0,
             min: 0,
+            validate: {
+                validator: Number.isSafeInteger,
+                message: "Total deliveries must be an integer.",
+            },
         },
-        totalEarnings: {
+
+        // All monetary values are stored in paise.
+        totalEarningsInPaise: {
             type: Number,
             default: 0,
             min: 0,
+            validate: {
+                validator: Number.isSafeInteger,
+                message: "Total earnings must be a valid integer in paise.",
+            },
         },
+
+        // 0 means the rider has not received any ratings yet.
         rating: {
             type: Number,
-            default: 5,
-            min: 1,
+            default: 0,
+            min: 0,
             max: 5,
         },
+
         ratingCount: {
             type: Number,
             default: 0,
             min: 0,
+            validate: {
+                validator: Number.isSafeInteger,
+                message: "Rating count must be an integer.",
+            },
         },
     },
     { timestamps: true }
 );
 
-deliveryBoySchema.index({ licenseNumber: 1 }, { unique: true, sparse: true });
+// Indexes
 
-// Enables $near / $geoNear queries to find riders within X km of a restaurant
-deliveryBoySchema.index({ currentLocation: '2dsphere' });
+// Prevent duplicate vehicle registrations.
+deliveryBoySchema.index(
+    { vehicleNumber: 1 },
+    {
+        unique: true,
+        partialFilterExpression: {
+            vehicleNumber: { $type: "string" },
+        },
+    }
+);
 
-// Speeds up dispatch queries: "find verified, available riders"
-deliveryBoySchema.index({ availabilityStatus: 1, isVerified: 1 });
+// Prevent duplicate driving license registrations.
+deliveryBoySchema.index(
+    { licenseNumber: 1 },
+    {
+        unique: true,
+        partialFilterExpression: {
+            licenseNumber: { $type: "string" },
+        },
+    }
+);
 
-export const DeliveryBoy = mongoose.model('DeliveryBoy', deliveryBoySchema);
+// Geospatial queries for finding nearby riders.
+deliveryBoySchema.index({ currentLocation: "2dsphere" });
+
+// Dispatch queries for verified and available riders.
+deliveryBoySchema.index({
+    availabilityStatus: 1,
+    isVerified: 1,
+});
+
+export const DeliveryBoy = mongoose.model(
+    "DeliveryBoy",
+    deliveryBoySchema
+);

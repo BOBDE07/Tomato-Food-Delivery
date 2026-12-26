@@ -1,154 +1,134 @@
-import crypto from 'crypto';
-import { DeliveryBoy } from '../models/deliveryBoy.model.js';
-import { Order } from "../models/order.model.js"
-import { getIO } from '../socket/index.js';
+import mongoose from "mongoose";
+import { User } from "../models/user.model.js";
+import { DeliveryBoy } from "../models/deliveryBoy.model.js";
 
-const DEFAULT_DELIVERY_FEE = 40;
-
-const ALLOWED_VEHICLE_TYPES = ['bike', 'scooter', 'bicycle', 'ev'];
-
-// Helper you can reuse in both toggleAvailability and updateLocation
-const parseCoordinates = (longitude, latitude) => {
-    if (longitude === undefined || latitude === undefined) {
-        return { error: 'longitude and latitude are required.' };
-    }
-
-    const lng = Number(longitude);
-    const lat = Number(latitude);
-
-    if (!Number.isFinite(lng) || !Number.isFinite(lat)) {
-        return { error: 'longitude and latitude must be valid numbers.' };
-    }
-
-    if (lng < -180 || lng > 180 || lat < -90 || lat > 90) {
-        return { error: 'longitude must be between -180 and 180, and latitude between -90 and 90.' };
-    }
-
-    return { lng, lat };
-};
-
-// Each target status maps to the ONLY valid status it can transition from
-const REQUIRED_PREVIOUS_STATUS = {
-    reached_restaurant: 'assigned',
-    picked_up: 'reached_restaurant',
-    on_the_way: 'picked_up',
-    reached_customer: 'on_the_way',
-};
-
-const NEXT_EXPECTED_STATUS = {
-    assigned: 'reached_restaurant',
-    reached_restaurant: 'picked_up',
-    picked_up: 'on_the_way',
-    on_the_way: 'reached_customer',
-    reached_customer: 'delivered (use /active-order/complete with OTP)',
-};
-
-const STATUS_MESSAGES = {
-    reached_restaurant: 'Delivery boy has reached the restaurant.',
-    picked_up: 'Order has been picked up from the restaurant.',
-    on_the_way: 'Delivery boy is on the way to the customer.',
-    reached_customer: 'Delivery boy has reached the customer location. Ready for OTP verification.',
-};
-
-const ALLOWED_HISTORY_STATUSES = ['delivered', 'cancelled'];
-
-// Reuse your shared parsePagination helper if you already moved it to a utils file
-const parsePagination = (query) => {
-    const page = Math.max(1, parseInt(query?.page, 10) || 1);
-    const limit = Math.min(50, Math.max(1, parseInt(query?.limit, 10) || 10));
-    return { page, limit, skip: (page - 1) * limit };
-};
-
-const verifyHashedOtp = (plainOtp, storedHash) => {
-    if (!plainOtp || !storedHash) return false;
-
-    const incomingHash = crypto
-        .createHash('sha256')
-        .update(String(plainOtp))
-        .digest('hex');
-
-    const incomingBuf = Buffer.from(incomingHash, 'utf8');
-    const storedBuf = Buffer.from(String(storedHash), 'utf8');
-
-    // Prevents RangeError from timingSafeEqual if DB hash has unexpected length
-    if (incomingBuf.length !== storedBuf.length) return false;
-
-    return crypto.timingSafeEqual(incomingBuf, storedBuf);
-};
-
-const registerDeliveryBoy = async (req, res) => {
+export const createDeliveryBoyProfile = async (req, res) => {
     try {
-        // Adjust to req.userId if your isAuth middleware attaches req.userId instead of req.user
+        // 1. Get authenticated user ID
         const userId = req.user?._id;
         if (!userId) {
             return res.status(401).json({
                 success: false,
-                message: 'Unauthorized. Please log in first.',
+                message: "Unauthorized. Please login first.",
             });
         }
 
-        const vehicleType = req.body.vehicleType?.trim().toLowerCase();
-        const vehicleNumber = req.body.vehicleNumber?.trim().toUpperCase();
-        const licenseNumber = req.body.licenseNumber?.trim().toUpperCase();
-
-        if (!vehicleType || !ALLOWED_VEHICLE_TYPES.includes(vehicleType)) {
-            return res.status(400).json({
+        if (!mongoose.isValidObjectId(userId)) {
+            return res.status(401).json({
                 success: false,
-                message: `Valid vehicleType is required (${ALLOWED_VEHICLE_TYPES.join(', ')}).`,
+                message: "Invalid user authentication.",
             });
         }
 
-        // Motorized vehicles require vehicleNumber and licenseNumber; bicycles do not
-        if (vehicleType !== 'bicycle' && (!vehicleNumber || !licenseNumber)) {
-            return res.status(400).json({
+        // 2. Find user in database
+        const user = await User.findById(userId).select("role");
+        if (!user) {
+            return res.status(404).json({
                 success: false,
-                message: 'vehicleNumber and licenseNumber are required for non-bicycle vehicles.',
+                message: "User not found.",
             });
         }
 
-        // 1. Check if this user already has a DeliveryBoy profile
-        const existingProfile = await DeliveryBoy.findOne({ user: userId });
+        // 3. Check user role
+        if (user.role !== "deliveryBoy") {
+            return res.status(403).json({
+                success: false,
+                message: "You are not authorized to create a delivery boy profile.",
+            });
+        }
+
+        // 4. Check existing delivery boy profile
+        const existingProfile = await DeliveryBoy.exists({
+            user: userId,
+        });
+
         if (existingProfile) {
             return res.status(409).json({
                 success: false,
-                message: 'Delivery boy profile already exists for this user.',
+                message: "Delivery boy profile already exists.",
             });
         }
 
-        // 2. If a licenseNumber was provided, ensure no other rider already registered it
-        if (licenseNumber) {
-            const duplicateLicense = await DeliveryBoy.findOne({ licenseNumber });
-            if (duplicateLicense) {
-                return res.status(409).json({
-                    success: false,
-                    message: 'This license number is already registered.',
-                });
-            }
+        // 5. Get vehicle information
+        let { vehicleType, vehicleNumber, licenseNumber } = req.body;
+
+        if (typeof vehicleType !== "string") {
+            return res.status(400).json({
+                success: false,
+                message: "Vehicle type is required.",
+            });
         }
 
+        vehicleType = vehicleType.trim().toLowerCase();
+
+        const allowedVehicles = [ "bike", "scooter", "bicycle", "ev" ];
+
+        if (!allowedVehicles.includes(vehicleType)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid vehicle type.",
+            });
+        }
+
+        // 6. Validate motor vehicle information
+        if (vehicleType !== "bicycle") {
+            if (
+                typeof vehicleNumber !== "string" ||
+                !vehicleNumber.trim()
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Vehicle number is required.",
+                });
+            }
+
+            if (
+                typeof licenseNumber !== "string" ||
+                !licenseNumber.trim()
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: "License number is required.",
+                });
+            }
+
+            vehicleNumber = vehicleNumber.trim().toUpperCase();
+            licenseNumber = licenseNumber.trim().toUpperCase();
+        } else {
+            // Bicycle does not require registration or driving licence.
+            vehicleNumber = undefined;
+            licenseNumber = undefined;
+        }
+
+        // 7. Create delivery boy profile
         const deliveryBoy = await DeliveryBoy.create({
             user: userId,
             vehicleType,
-            ...(vehicleNumber && { vehicleNumber }),
-            ...(licenseNumber && { licenseNumber }),
+            vehicleNumber,
+            licenseNumber,
+            isVerified: false,
         });
 
+        // 8. Return response
         return res.status(201).json({
             success: true,
-            message: 'Delivery boy registered successfully.',
-            data: deliveryBoy,
+            message: "Delivery boy profile created successfully.",
+            deliveryBoy,
         });
-    } catch (error) {
-        console.error('Error in registerDeliveryBoy:', error);
 
+    } catch (error) {
+        console.error("Create Delivery Boy Error:", error);
+
+        // Handle duplicate key errors
         if (error.code === 11000) {
             return res.status(409).json({
                 success: false,
-                message: 'Delivery boy profile already exists.',
+                message: "A delivery boy profile or vehicle/license number already exists.",
             });
         }
 
-        if (error.name === 'ValidationError') {
+        // Handle Mongoose validation errors
+        if (error.name === "ValidationError") {
             return res.status(400).json({
                 success: false,
                 message: error.message,
@@ -157,614 +137,268 @@ const registerDeliveryBoy = async (req, res) => {
 
         return res.status(500).json({
             success: false,
-            message: 'Internal server error while registering delivery boy.',
+            message: "Internal server error while creating delivery boy profile.",
         });
     }
 };
 
-const getDeliveryBoyProfile = async (req, res) => {
+export const getDeliveryBoyProfile = async (req, res) => {
     try {
+        // 1. Get authenticated user ID
         const userId = req.user?._id;
+
         if (!userId) {
             return res.status(401).json({
                 success: false,
-                message: 'Unauthorized. Please log in first.',
+                message: "Unauthorized. Please login first.",
             });
         }
 
-        // Query by the User reference, NOT DeliveryBoy._id
-        // Adjust the populated field names to match your user.model.js (e.g., fullName, mobile)
-        const deliveryBoy = await DeliveryBoy.findOne({ user: userId })
-            .populate('user', 'fullName email mobile role')
-            .lean();
+        if (!mongoose.isValidObjectId(userId)) {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid user authentication.",
+            });
+        }
+
+        // 2. Verify user exists and has deliveryBoy role
+        const user = await User.findById(userId).select("role");
+
+        if (!user) {
+            return res.status(404).json({
+                success: false,
+                message: "User not found.",
+            });
+        }
+
+        if (user.role !== "deliveryBoy") {
+            return res.status(403).json({
+                success: false,
+                message: "You are not authorized to access this profile.",
+            });
+        }
+
+        // 3. Find delivery boy profile
+        const deliveryBoy = await DeliveryBoy.findOne({
+            user: userId,
+        }).populate("user", "fullName email phone");
 
         if (!deliveryBoy) {
             return res.status(404).json({
                 success: false,
-                message: 'Delivery boy profile not found. Please register first.',
+                message: "Delivery boy profile not found.",
             });
         }
 
+        // 4. Return profile
         return res.status(200).json({
             success: true,
-            message: 'Delivery boy profile fetched successfully.',
-            data: deliveryBoy,
+            message: "Delivery boy profile fetched successfully.",
+            deliveryBoy,
         });
+
     } catch (error) {
-        console.error('Error in getDeliveryBoyProfile:', error);
+        console.error("Get Delivery Boy Profile Error:", error);
+
         return res.status(500).json({
             success: false,
-            message: 'Internal server error while fetching delivery boy profile.',
+            message: "Internal server error while fetching delivery boy profile.",
         });
     }
 };
 
-const toggleAvailability = async (req, res) => {
+
+export const updateDeliveryBoyProfile = async (req, res) => {
     try {
+        // 1. Get authenticated user ID
         const userId = req.user?._id;
+
         if (!userId) {
             return res.status(401).json({
                 success: false,
-                message: 'Unauthorized. Please log in first.',
+                message: "Unauthorized. Please login first.",
             });
         }
 
-        const deliveryBoy = await DeliveryBoy.findOne({ user: userId });
-        if (!deliveryBoy) {
+        if (!mongoose.isValidObjectId(userId)) {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid user authentication.",
+            });
+        }
+
+        // 2. Find user
+        const user = await User.findById(userId).select("role");
+
+        if (!user) {
             return res.status(404).json({
                 success: false,
-                message: 'Delivery boy profile not found. Please register first.',
+                message: "User not found.",
             });
         }
 
-        // Never allow going offline mid-delivery
-        if (deliveryBoy.availabilityStatus === 'busy' || deliveryBoy.activeOrder) {
-            return res.status(409).json({
+        // 3. Check role
+        if (user.role !== "deliveryBoy") {
+            return res.status(403).json({
                 success: false,
-                message: 'Cannot change availability while an active delivery is in progress.',
+                message: "You are not authorized to update this profile.",
             });
         }
 
-        // If currently available -> switch to offline (no coordinates needed)
-        if (deliveryBoy.availabilityStatus === 'available') {
-            deliveryBoy.availabilityStatus = 'offline';
-            await deliveryBoy.save();
+        // 4. Find existing delivery boy profile
+        const existingProfile = await DeliveryBoy.findOne({
+            user: userId,
+        });
 
-            return res.status(200).json({
-                success: true,
-                message: 'You are now offline.',
-                data: deliveryBoy,
+        if (!existingProfile) {
+            return res.status(404).json({
+                success: false,
+                message: "Delivery boy profile not found.",
             });
         }
 
-        // If currently offline -> require fresh GPS coordinates to go available
-        const { longitude, latitude } = req.body || {};
-        const parsed = parseCoordinates(longitude, latitude);
+        // 5. Get update information
+        const { vehicleType, vehicleNumber, licenseNumber } = req.body;
 
-        if (parsed.error) {
+        if (
+            !req.body ||
+            Object.keys(req.body).length === 0
+        ) {
             return res.status(400).json({
                 success: false,
-                message: `Valid GPS coordinates required to go online: ${parsed.error}`,
+                message: "Please provide information to update.",
             });
         }
 
-        deliveryBoy.availabilityStatus = 'available';
-        deliveryBoy.currentLocation = {
-            type: 'Point',
-            coordinates: [parsed.lng, parsed.lat], // [longitude, latitude]
+        // 6. Allow only permitted fields
+        const allowedFields = [
+            "vehicleType",
+            "vehicleNumber",
+            "licenseNumber",
+        ];
+
+        const invalidFields = Object.keys(req.body).filter(
+            (field) => !allowedFields.includes(field)
+        );
+
+        if (invalidFields.length > 0) {
+            return res.status(400).json({
+                success: false,
+                message: `You cannot update these fields: ${invalidFields.join(", ")}`,
+            });
+        }
+
+        // 7. Prepare updated values
+        const updatedVehicleType =
+            vehicleType !== undefined
+                ? vehicleType
+                : existingProfile.vehicleType;
+
+        if (
+            typeof updatedVehicleType !== "string" ||
+            !["bike", "scooter", "bicycle", "ev"].includes(
+                updatedVehicleType.trim().toLowerCase()
+            )
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid vehicle type.",
+            });
+        }
+
+        const normalizedVehicleType = updatedVehicleType.trim().toLowerCase();
+
+        const updateData = {
+            vehicleType: normalizedVehicleType,
         };
-        deliveryBoy.lastLocationUpdatedAt = new Date();
 
-        await deliveryBoy.save();
+        // 8. Validate motor vehicle information
+        if (normalizedVehicleType !== "bicycle") {
+            const updatedVehicleNumber =
+                vehicleNumber !== undefined
+                    ? vehicleNumber
+                    : existingProfile.vehicleNumber;
 
-        return res.status(200).json({
-            success: true,
-            message: 'You are now available for deliveries.',
-            data: deliveryBoy,
-        });
-    } catch (error) {
-        console.error('Error in toggleAvailability:', error);
-        return res.status(500).json({
-            success: false,
-            message: 'Internal server error while toggling availability.',
-        });
-    }
-}
+            const updatedLicenseNumber =
+                licenseNumber !== undefined
+                    ? licenseNumber
+                    : existingProfile.licenseNumber;
 
-const updateLocation = async (req, res) => {
-    try {
-        const userId = req.user?._id;
-        if (!userId) {
-            return res.status(401).json({
-                success: false,
-                message: 'Unauthorized. Please log in first.',
-            });
+            if (
+                typeof updatedVehicleNumber !== "string" ||
+                !updatedVehicleNumber.trim()
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Vehicle number is required.",
+                });
+            }
+
+            if (
+                typeof updatedLicenseNumber !== "string" ||
+                !updatedLicenseNumber.trim()
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: "License number is required.",
+                });
+            }
+
+            updateData.vehicleNumber = updatedVehicleNumber.trim().toUpperCase();
+
+            updateData.licenseNumber = updatedLicenseNumber.trim().toUpperCase();
+
+        } else {
+            // Bicycle does not require registration or driving licence.
+            updateData.vehicleNumber = undefined;
+            updateData.licenseNumber = undefined;
         }
 
-        const { longitude, latitude } = req.body || {};
-        const parsed = parseCoordinates(longitude, latitude);
-
-        if (parsed.error) {
-            return res.status(400).json({
-                success: false,
-                message: parsed.error,
-            });
-        }
-
-        const now = new Date();
-
-        // Single atomic update for the happy path (rider is available or busy)
-        const updatedRider = await DeliveryBoy.findOneAndUpdate(
+        // 9. Update profile
+        const updatedProfile = await DeliveryBoy.findOneAndUpdate(
+            { user: userId },
             {
-                user: userId,
-                availabilityStatus: { $in: ['available', 'busy'] },
-            },
-            {
-                $set: {
-                    currentLocation: {
-                        type: 'Point',
-                        coordinates: [parsed.lng, parsed.lat], // [longitude, latitude]
-                    },
-                    lastLocationUpdatedAt: now,
-                },
+                $set: updateData,
+                $unset:
+                    normalizedVehicleType === "bicycle"
+                        ? {
+                            vehicleNumber: 1,
+                            licenseNumber: 1,
+                        }
+                        : {},
             },
             {
                 new: true,
                 runValidators: true,
-                select: 'availabilityStatus currentLocation lastLocationUpdatedAt activeOrder',
             }
-        ).lean();
-
-        // If nothing updated, distinguish between "not registered" and "currently offline"
-        if (!updatedRider) {
-            const profileExists = await DeliveryBoy.exists({ user: userId });
-
-            if (!profileExists) {
-                return res.status(404).json({
-                    success: false,
-                    message: 'Delivery boy profile not found. Please register first.',
-                });
-            }
-
-            return res.status(400).json({
-                success: false,
-                message: 'You are currently offline. Go available before updating your location.',
-            });
-        }
-
-        // Hook for later: when Socket.io is added, emit live coordinates to the customer's room
-        // if (updatedRider.activeOrder) {
-        //   io.to(`order:${updatedRider.activeOrder}`).emit('rider:location', {
-        //     coordinates: updatedRider.currentLocation.coordinates,
-        //     updatedAt: updatedRider.lastLocationUpdatedAt,
-        //   });
-        // }
-
-        return res.status(200).json({
-            success: true,
-            message: 'Location updated successfully.',
-            data: {
-                currentLocation: updatedRider.currentLocation,
-                lastLocationUpdatedAt: updatedRider.lastLocationUpdatedAt,
-            },
-        });
-    } catch (error) {
-        console.error('Error in updateLocation:', error);
-        return res.status(500).json({
-            success: false,
-            message: 'Internal server error while updating location.',
-        });
-    }
-};
-
-const acceptDeliveryOrder = async (req, res) => {
-    let lockedRiderId = null;
-    let orderClaimed = false;
-
-    try {
-        const userId = req.user?._id;
-        if (!userId) {
-            return res.status(401).json({
-                success: false,
-                message: 'Unauthorized. Please log in first.',
-            });
-        }
-
-        const { orderId, restaurantOrderId } = req.params;
-        if (
-            !mongoose.Types.ObjectId.isValid(orderId) ||
-            !mongoose.Types.ObjectId.isValid(restaurantOrderId)
-        ) {
-            return res.status(400).json({
-                success: false,
-                message: 'Invalid orderId or restaurantOrderId.',
-            });
-        }
-
-        // STEP 1: Atomically lock the rider (prevents one rider from accepting 2 orders at once)
-        const rider = await DeliveryBoy.findOneAndUpdate(
-            {
-                user: userId,
-                availabilityStatus: 'available',
-                activeOrder: null,
-            },
-            {
-                $set: {
-                    availabilityStatus: 'busy',
-                    activeOrder: orderId,
-                    activeRestaurantOrderId: restaurantOrderId,
-                },
-            },
-            { new: true }
         );
 
-        if (!rider) {
-            const existingProfile = await DeliveryBoy.findOne({ user: userId })
-                .select('availabilityStatus activeOrder')
-                .lean();
+        if (!updatedProfile) {
+            return res.status(404).json({
+                success: false,
+                message: "Delivery boy profile not found.",
+            });
+        }
 
-            if (!existingProfile) {
-                return res.status(404).json({
-                    success: false,
-                    message: 'Delivery boy profile not found. Please register first.',
-                });
-            }
+        // 10. Return response
+        return res.status(200).json({
+            success: true,
+            message: "Delivery boy profile updated successfully.",
+            deliveryBoy: updatedProfile,
+        });
 
+    } catch (error) {
+        console.error("Update Delivery Boy Profile Error:", error);
+
+        // Duplicate vehicle/license number
+        if (error.code === 11000) {
             return res.status(409).json({
                 success: false,
-                message:
-                    existingProfile.availabilityStatus === 'offline'
-                        ? 'You are offline. Go available before accepting an order.'
-                        : 'You already have an active delivery in progress.',
+                message: "Vehicle number or license number already registered.",
             });
         }
 
-        lockedRiderId = rider._id;
-
-        // STEP 2: Atomically claim the restaurant sub-order ONLY if no rider has claimed it yet
-        const updatedOrder = await Order.findOneAndUpdate(
-            {
-                _id: orderId,
-                restaurantOrders: {
-                    $elemMatch: {
-                        _id: restaurantOrderId,
-                        deliveryPartner: null,
-                        status: { $in: ['preparing', 'ready'] },
-                    },
-                },
-            },
-            {
-                $set: {
-                    'restaurantOrders.$.deliveryPartner': rider._id,
-                    'restaurantOrders.$.status': 'assigned',
-                },
-                $push: {
-                    'restaurantOrders.$.statusHistory': {
-                        status: 'assigned',
-                        updatedAt: new Date(),
-                    },
-                },
-            },
-            { new: true }
-        )
-            .populate('restaurantOrders.restaurant', 'restaurantName address location')
-            .populate('user', 'fullName mobile');
-
-        // STEP 3: If claim failed (another rider beat them to it), release the rider lock
-        if (!updatedOrder) {
-            await DeliveryBoy.findByIdAndUpdate(lockedRiderId, {
-                $set: {
-                    availabilityStatus: 'available',
-                    activeOrder: null,
-                    activeRestaurantOrderId: null,
-                },
-            });
-            lockedRiderId = null;
-
-            return res.status(409).json({
-                success: false,
-                message: 'Order was already accepted by another rider or is not ready for pickup.',
-            });
-        }
-
-        orderClaimed = true;
-
-        const claimedSubOrder = updatedOrder.restaurantOrders.id(restaurantOrderId);
-
-        // STEP 4: Emit real-time Socket.io events (wrapped so socket errors never fail the HTTP response)
-        try {
-            const io = getIO();
-            const offerRoom = `offer:${restaurantOrderId}`;
-
-            // 1. Notify customer + restaurant in the delivery tracking room
-            io.to(`delivery:${restaurantOrderId}`).emit('rider_assigned', {
-                orderId: updatedOrder._id,
-                restaurantOrderId,
-                status: 'assigned',
-                rider: {
-                    id: rider._id,
-                    userId,
-                    vehicleType: rider.vehicleType,
-                    vehicleNumber: rider.vehicleNumber,
-                    currentLocation: rider.currentLocation,
-                },
-                assignedAt: new Date(),
-            });
-
-            // 2. Dismiss the offer popup for all other nearby riders and clean up the offer room
-            io.to(offerRoom).emit('order_offer_closed', {
-                orderId: updatedOrder._id,
-                restaurantOrderId,
-                reason: 'assigned',
-            });
-            io.in(offerRoom).socketsLeave(offerRoom);
-        } catch (socketError) {
-            console.error('Socket emit failed in acceptDeliveryOrder:', socketError.message);
-        }
-
-        return res.status(200).json({
-            success: true,
-            message: 'Order accepted successfully.',
-            data: {
-                orderId: updatedOrder._id,
-                restaurantOrder: claimedSubOrder,
-                customer: updatedOrder.user,
-                deliveryAddress: updatedOrder.deliveryAddress,
-            },
-        });
-    } catch (error) {
-        // Safety net: if an unexpected crash happened after locking the rider, free them
-        if (lockedRiderId && !orderClaimed) {
-            await DeliveryBoy.findByIdAndUpdate(lockedRiderId, {
-                $set: {
-                    availabilityStatus: 'available',
-                    activeOrder: null,
-                    activeRestaurantOrderId: null,
-                },
-            }).catch((rollbackErr) => console.error('Rider rollback failed:', rollbackErr));
-        }
-
-        console.error('Error in acceptDeliveryOrder:', error);
-        return res.status(500).json({
-            success: false,
-            message: 'Internal server error while accepting delivery order.',
-        });
-    }
-};
-
-const getActiveDelivery = async (req, res) => {
-    try {
-        const userId = req.user?._id;
-        if (!userId) {
-            return res.status(401).json({
-                success: false,
-                message: 'Unauthorized. Please log in first.',
-            });
-        }
-
-        // 1. Fetch the logged-in rider's active assignment pointers
-        const deliveryBoy = await DeliveryBoy.findOne({ user: userId })
-            .select('_id availabilityStatus activeOrder activeRestaurantOrderId currentLocation')
-            .lean();
-
-        if (!deliveryBoy) {
-            return res.status(404).json({
-                success: false,
-                message: 'Delivery boy profile not found. Please register first.',
-            });
-        }
-
-        // 2. If the rider is currently free or offline, return a clean empty state
-        if (!deliveryBoy.activeOrder || !deliveryBoy.activeRestaurantOrderId) {
-            return res.status(200).json({
-                success: true,
-                message: 'No active delivery at the moment.',
-                data: null,
-            });
-        }
-
-        // 3. Fetch the order with whitelisted customer, restaurant, and item fields
-        const order = await Order.findById(deliveryBoy.activeOrder)
-            .select('user deliveryAddress paymentMethod paymentStatus restaurantOrders createdAt')
-            .populate('user', 'fullName mobile')
-            .populate('restaurantOrders.restaurant', 'restaurantName restaurantImage address location')
-            .populate('restaurantOrders.items.foodItem', 'foodName foodImage foodPrice')
-            .lean();
-
-        if (!order) {
-            return res.status(404).json({
-                success: false,
-                message: 'Active order record not found.',
-            });
-        }
-
-        // 4. Extract ONLY the restaurant sub-order assigned to this rider
-        const activeSubOrder = order.restaurantOrders.find(
-            (subOrder) =>
-                subOrder._id.toString() === deliveryBoy.activeRestaurantOrderId.toString()
-        );
-
-        if (
-            !activeSubOrder ||
-            activeSubOrder.deliveryPartner?.toString() !== deliveryBoy._id.toString()
-        ) {
-            return res.status(404).json({
-                success: false,
-                message: 'Assigned restaurant order not found for this rider.',
-            });
-        }
-
-        // Never expose OTP fields to the delivery boy
-        const { deliveryOtp, deliveryOtpHash, deliveryOtpExpiresAt, ...safeSubOrder } =
-            activeSubOrder;
-
-        return res.status(200).json({
-            success: true,
-            message: 'Active delivery fetched successfully.',
-            data: {
-                orderId: order._id,
-                restaurantOrderId: safeSubOrder._id,
-                status: safeSubOrder.status,
-                statusHistory: safeSubOrder.statusHistory,
-                paymentMethod: order.paymentMethod,
-                paymentStatus: order.paymentStatus,
-                subtotal: safeSubOrder.subtotal,
-                items: safeSubOrder.items,
-                pickup: safeSubOrder.restaurant, // restaurantName, address, location [lng, lat]
-                dropoff: {
-                    customer: order.user, // fullName, mobile
-                    address: order.deliveryAddress, // address text + GeoJSON coordinates [lng, lat]
-                },
-                riderLocation: deliveryBoy.currentLocation,
-                createdAt: order.createdAt,
-            },
-        });
-    } catch (error) {
-        console.error('Error in getActiveDelivery:', error);
-        return res.status(500).json({
-            success: false,
-            message: 'Internal server error while fetching active delivery.',
-        });
-    }
-};
-
-const updateDeliveryStatus = async (req, res) => {
-    try {
-        const userId = req.user?._id;
-        if (!userId) {
-            return res.status(401).json({
-                success: false,
-                message: 'Unauthorized. Please log in first.',
-            });
-        }
-
-        const rawStatus = req.body?.status;
-        const nextStatus = typeof rawStatus === 'string' ? rawStatus.trim().toLowerCase() : '';
-
-        if (!nextStatus) {
-            return res.status(400).json({
-                success: false,
-                message: 'Next delivery status is required.',
-            });
-        }
-
-        // Hard block: never allow skipping OTP verification
-        if (nextStatus === 'delivered') {
-            return res.status(400).json({
-                success: false,
-                message: 'Cannot mark order delivered here. Use the complete delivery endpoint with customer OTP.',
-            });
-        }
-
-        const requiredCurrentStatus = REQUIRED_PREVIOUS_STATUS[nextStatus];
-        if (!requiredCurrentStatus) {
-            return res.status(400).json({
-                success: false,
-                message: `Invalid status. Allowed values: ${Object.keys(REQUIRED_PREVIOUS_STATUS).join(', ')}.`,
-            });
-        }
-
-        // 1. Fetch logged-in rider's active assignment pointers
-        const deliveryBoy = await DeliveryBoy.findOne({ user: userId })
-            .select('_id activeOrder activeRestaurantOrderId')
-            .lean();
-
-        if (!deliveryBoy) {
-            return res.status(404).json({
-                success: false,
-                message: 'Delivery boy profile not found. Please register first.',
-            });
-        }
-
-        if (!deliveryBoy.activeOrder || !deliveryBoy.activeRestaurantOrderId) {
-            return res.status(400).json({
-                success: false,
-                message: 'You do not have any active delivery to update.',
-            });
-        }
-
-        // 2. Atomically advance status ONLY if current status matches requiredCurrentStatus
-        const now = new Date();
-        const updatedOrder = await Order.findOneAndUpdate(
-            {
-                _id: deliveryBoy.activeOrder,
-                restaurantOrders: {
-                    $elemMatch: {
-                        _id: deliveryBoy.activeRestaurantOrderId,
-                        deliveryPartner: deliveryBoy._id,
-                        status: requiredCurrentStatus,
-                    },
-                },
-            },
-            {
-                $set: {
-                    'restaurantOrders.$.status': nextStatus,
-                },
-                $push: {
-                    'restaurantOrders.$.statusHistory': {
-                        status: nextStatus,
-                        updatedAt: now,
-                    },
-                },
-            },
-            { new: true, runValidators: true }
-        );
-
-        // 3. If atomic update didn't match, inspect why and return a precise error
-        if (!updatedOrder) {
-            const order = await Order.findById(deliveryBoy.activeOrder)
-                .select('restaurantOrders')
-                .lean();
-
-            const subOrder = order?.restaurantOrders?.find(
-                (item) => item._id.toString() === deliveryBoy.activeRestaurantOrderId.toString()
-            );
-
-            if (!subOrder || subOrder.deliveryPartner?.toString() !== deliveryBoy._id.toString()) {
-                return res.status(404).json({
-                    success: false,
-                    message: 'Active restaurant order not found for this rider.',
-                });
-            }
-
-            return res.status(409).json({
-                success: false,
-                message: `Invalid transition from '${subOrder.status}' to '${nextStatus}'. Expected next status: '${NEXT_EXPECTED_STATUS[subOrder.status] || 'none'}'.`,
-            });
-        }
-
-        const updatedSubOrder = updatedOrder.restaurantOrders.id(
-            deliveryBoy.activeRestaurantOrderId
-        );
-
-        // 4. Emit real-time status update to the delivery tracking room
-        try {
-            const io = getIO();
-            io.to(`delivery:${updatedSubOrder._id}`).emit('delivery_status_updated', {
-                orderId: updatedOrder._id,
-                restaurantOrderId: updatedSubOrder._id,
-                status: updatedSubOrder.status,
-                message: STATUS_MESSAGES[nextStatus],
-                updatedAt: now,
-            });
-        } catch (socketError) {
-            console.error('Socket emit failed in updateDeliveryStatus:', socketError.message);
-        }
-
-        return res.status(200).json({
-            success: true,
-            message: STATUS_MESSAGES[nextStatus],
-            data: {
-                orderId: updatedOrder._id,
-                restaurantOrderId: updatedSubOrder._id,
-                status: updatedSubOrder.status,
-                statusHistory: updatedSubOrder.statusHistory,
-            },
-        });
-    } catch (error) {
-        console.error('Error in updateDeliveryStatus:', error);
-
-        if (error.name === 'ValidationError') {
+        if (error.name === "ValidationError") {
             return res.status(400).json({
                 success: false,
                 message: error.message,
@@ -773,374 +407,347 @@ const updateDeliveryStatus = async (req, res) => {
 
         return res.status(500).json({
             success: false,
-            message: 'Internal server error while updating delivery status.',
+            message: "Internal server error while updating delivery boy profile.",
         });
     }
 };
 
-const completeDelivery = async (req, res) => {
+
+export const updateAvailability = async (req, res) => {
     try {
+        // 1. Get authenticated user ID
         const userId = req.user?._id;
+
         if (!userId) {
             return res.status(401).json({
                 success: false,
-                message: 'Unauthorized. Please log in first.',
+                message: "Unauthorized user."
             });
         }
 
-        const rawOtp = req.body?.otp;
-        const otp =
-            rawOtp !== undefined && rawOtp !== null ? String(rawOtp).trim() : '';
-
-        if (!otp) {
-            return res.status(400).json({
-                success: false,
-                message: 'Customer delivery OTP is required.',
-            });
-        }
-
-        // 1. Fetch logged-in rider's active assignment pointers
-        const deliveryBoy = await DeliveryBoy.findOne({ user: userId })
-            .select('_id activeOrder activeRestaurantOrderId')
-            .lean();
+        // 2. Find delivery boy profile
+        const deliveryBoy = await DeliveryBoy.findOne({ user: userId });
 
         if (!deliveryBoy) {
             return res.status(404).json({
                 success: false,
-                message: 'Delivery boy profile not found. Please register first.',
+                message: "Delivery boy not found in database."
             });
         }
 
-        if (!deliveryBoy.activeOrder || !deliveryBoy.activeRestaurantOrderId) {
+        // 3. Check verification status
+        if (!deliveryBoy.isVerified) {
+            return res.status(403).json({
+                success: false,
+                message: "Your delivery boy profile is not verified."
+            });
+        }
+
+        // 4. Validate requested availability status
+        const { availabilityStatus } = req.body;
+
+        if (!["available", "offline"].includes(availabilityStatus)) {
             return res.status(400).json({
                 success: false,
-                message: 'You do not have an active delivery to complete.',
+                message: "Invalid availability status. Choose available or offline."
             });
         }
 
-        // 2. Fetch order + explicitly select the OTP hash (in case select: false is set in order.model.js)
-        const order = await Order.findById(deliveryBoy.activeOrder)
-            .select('+restaurantOrders.deliveryOtpHash')
-            .lean();
-
-        if (!order) {
-            return res.status(404).json({
-                success: false,
-                message: 'Active order not found.',
-            });
-        }
-
-        const activeSubOrder = order.restaurantOrders.find(
-            (item) =>
-                item._id.toString() === deliveryBoy.activeRestaurantOrderId.toString()
-        );
-
-        if (
-            !activeSubOrder ||
-            activeSubOrder.deliveryPartner?.toString() !== deliveryBoy._id.toString()
-        ) {
-            return res.status(404).json({
-                success: false,
-                message: 'Assigned restaurant order not found for this rider.',
-            });
-        }
-
-        // 3. Enforce state machine precondition
-        if (activeSubOrder.status !== 'reached_customer') {
+        // 5. Prevent status changes when an order is active
+        if (deliveryBoy.activeOrder) {
             return res.status(409).json({
                 success: false,
-                message: `Cannot complete delivery from '${activeSubOrder.status}'. Mark status as 'reached_customer' first.`,
+                message: "You cannot change availability while an order is active."
             });
         }
 
-        // 4. Verify OTP expiration (if set) and SHA-256 hash
-        if (
-            activeSubOrder.deliveryOtpExpiresAt &&
-            new Date(activeSubOrder.deliveryOtpExpiresAt) < new Date()
-        ) {
-            return res.status(400).json({
-                success: false,
-                message: 'Delivery OTP has expired. Ask the customer to regenerate it.',
-            });
-        }
-
-        const isOtpValid = verifyHashedOtp(otp, activeSubOrder.deliveryOtpHash);
-        if (!isOtpValid) {
-            return res.status(400).json({
-                success: false,
-                message: 'Invalid delivery OTP.',
-            });
-        }
-
-        // 5. Atomically mark sub-order delivered (blocks double-tap double payout)
-        const now = new Date();
-        const updatedOrder = await Order.findOneAndUpdate(
-            {
-                _id: deliveryBoy.activeOrder,
-                restaurantOrders: {
-                    $elemMatch: {
-                        _id: deliveryBoy.activeRestaurantOrderId,
-                        deliveryPartner: deliveryBoy._id,
-                        status: 'reached_customer',
-                    },
-                },
-            },
-            {
-                $set: {
-                    'restaurantOrders.$.status': 'delivered',
-                    'restaurantOrders.$.deliveredAt': now,
-                    'restaurantOrders.$.deliveryOtpHash': null,
-                    'restaurantOrders.$.deliveryOtpExpiresAt': null,
-                },
-                $push: {
-                    'restaurantOrders.$.statusHistory': {
-                        status: 'delivered',
-                        updatedAt: now,
-                    },
-                },
-            },
-            { new: true, runValidators: true }
-        );
-
-        if (!updatedOrder) {
-            return res.status(409).json({
-                success: false,
-                message: 'This delivery was already completed or modified.',
-            });
-        }
-
-        // 6. If every sub-order in this Order is now delivered/cancelled, update parent order status
-        const allSubOrdersFinished = updatedOrder.restaurantOrders.every((sub) =>
-            ['delivered', 'cancelled'].includes(sub.status)
-        );
-        const anyDelivered = updatedOrder.restaurantOrders.some(
-            (sub) => sub.status === 'delivered'
-        );
-        const orderCompleted = allSubOrdersFinished && anyDelivered;
-
-        if (orderCompleted) {
-            const parentUpdates = { status: 'delivered' };
+        // 6. Check location before going online
+        if (availabilityStatus === "available") {
             if (
-                updatedOrder.paymentMethod === 'cod' &&
-                updatedOrder.paymentStatus !== 'paid'
+                !deliveryBoy.currentLocation ||
+                !deliveryBoy.lastLocationUpdatedAt
             ) {
-                parentUpdates.paymentStatus = 'paid';
+                return res.status(400).json({
+                    success: false,
+                    message: "Please update your location before going online."
+                });
             }
 
-            await Order.findByIdAndUpdate(updatedOrder._id, { $set: parentUpdates });
+            const locationAge =
+                Date.now() - new Date(deliveryBoy.lastLocationUpdatedAt).getTime();
+
+            // Location must be updated within the last 60 seconds
+            if (
+                !Number.isFinite(locationAge) ||
+                locationAge < 0 ||
+                locationAge > 60 * 1000
+            ) {
+                return res.status(409).json({
+                    success: false,
+                    message: "Your location is outdated. Please update your location."
+                });
+            }
         }
 
-        // 7. Free the rider and credit delivery earnings
-        const payout =
-            typeof activeSubOrder.deliveryFee === 'number'
-                ? activeSubOrder.deliveryFee
-                : DEFAULT_DELIVERY_FEE;
-
-        const updatedRider = await DeliveryBoy.findByIdAndUpdate(
+        // 7. Update availability
+        const updatedDeliveryBoy = await DeliveryBoy.findByIdAndUpdate(
             deliveryBoy._id,
             {
-                $set: {
-                    availabilityStatus: 'available',
-                    activeOrder: null,
-                    activeRestaurantOrderId: null,
-                },
-                $inc: {
-                    totalDeliveries: 1,
-                    totalEarnings: payout,
-                },
+                $set: { availabilityStatus }
             },
             {
                 new: true,
-                select: 'availabilityStatus totalDeliveries totalEarnings',
+                runValidators: true
             }
-        ).lean();
-
-        // 8. Emit real-time completion event and close out the tracking room
-        try {
-            const io = getIO();
-            const room = `delivery:${deliveryBoy.activeRestaurantOrderId}`;
-
-            io.to(room).emit('delivery_completed', {
-                orderId: updatedOrder._id,
-                restaurantOrderId: deliveryBoy.activeRestaurantOrderId,
-                status: 'delivered',
-                deliveredAt: now,
-                orderCompleted,
-            });
-
-            // Disconnect all sockets from this delivery room after notifying them
-            io.in(room).socketsLeave(room);
-        } catch (socketError) {
-            console.error('Socket emit failed in completeDelivery:', socketError.message);
-        }
+        );
 
         return res.status(200).json({
             success: true,
-            message: 'Order delivered successfully.',
-            data: {
-                orderId: updatedOrder._id,
-                restaurantOrderId: deliveryBoy.activeRestaurantOrderId,
-                deliveredAt: now,
-                earningsAdded: payout,
-                rider: updatedRider,
-            },
+            message: `You are now ${availabilityStatus}.`,
+            deliveryBoy: updatedDeliveryBoy
         });
+
     } catch (error) {
-        console.error('Error in completeDelivery:', error);
+        console.error("Update availability error:", error);
+
         return res.status(500).json({
             success: false,
-            message: 'Internal server error while completing delivery.',
+            message: "Internal server error."
         });
     }
 };
 
-const getDeliveryHistory = async (req, res) => {
+
+export const updateLocation = async (req, res) => {
     try {
+        // 1. Get authenticated user ID
         const userId = req.user?._id;
+
         if (!userId) {
             return res.status(401).json({
                 success: false,
-                message: 'Unauthorized. Please log in first.',
+                message: "Unauthorized user."
             });
         }
 
-        const deliveryBoy = await DeliveryBoy.findOne({ user: userId })
-            .select('_id totalDeliveries totalEarnings')
-            .lean();
+        // 2. Find delivery boy
+        const deliveryBoy = await DeliveryBoy.findOne({ user: userId });
 
         if (!deliveryBoy) {
             return res.status(404).json({
                 success: false,
-                message: 'Delivery boy profile not found. Please register first.',
+                message: "Delivery boy not found in database."
             });
         }
 
-        const { page, limit, skip } = parsePagination(req.query);
-
-        // Optional filter: ?status=delivered or ?status=cancelled
-        let statusFilter = ALLOWED_HISTORY_STATUSES;
-        if (req.query?.status) {
-            const requestedStatus = String(req.query.status).trim().toLowerCase();
-            if (!ALLOWED_HISTORY_STATUSES.includes(requestedStatus)) {
-                return res.status(400).json({
-                    success: false,
-                    message: `Invalid status filter. Allowed values: ${ALLOWED_HISTORY_STATUSES.join(', ')}.`,
-                });
-            }
-            statusFilter = [requestedStatus];
+        // 3. Check verification
+        if (!deliveryBoy.isVerified) {
+            return res.status(403).json({
+                success: false,
+                message: "Delivery boy is not verified."
+            });
         }
 
-        const [result] = await Order.aggregate([
-            // 1. Pre-filter parent Orders before unwinding (lets MongoDB use an index)
+        // 4. Get coordinates from request body
+        const { longitude, latitude } = req.body;
+
+        // 5. Validate coordinates
+        if (
+            typeof latitude !== "number" ||
+            typeof longitude !== "number" ||
+            !Number.isFinite(latitude) ||
+            !Number.isFinite(longitude) ||
+            latitude < -90 ||
+            latitude > 90 ||
+            longitude < -180 ||
+            longitude > 180
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid latitude or longitude."
+            });
+        }
+
+        // 6. Update location in MongoDB
+        const updatedDeliveryBoy = await DeliveryBoy.findOneAndUpdate(
+            { user: userId },
             {
-                $match: {
-                    restaurantOrders: {
-                        $elemMatch: {
-                            deliveryPartner: deliveryBoy._id,
-                            status: { $in: statusFilter },
-                        },
+                $set: {
+                    currentLocation: {
+                        type: "Point",
+                        coordinates: [longitude, latitude]
                     },
-                },
+                    lastLocationUpdatedAt: new Date()
+                }
             },
-            // 2. Flatten restaurantOrders so each delivery becomes one paginated row
-            { $unwind: '$restaurantOrders' },
-            // 3. Drop sub-orders inside the same Order that belonged to other riders
             {
-                $match: {
-                    'restaurantOrders.deliveryPartner': deliveryBoy._id,
-                    'restaurantOrders.status': { $in: statusFilter },
-                },
-            },
-            // 4. Sort newest completed deliveries first
-            {
-                $sort: {
-                    'restaurantOrders.deliveredAt': -1,
-                    createdAt: -1,
-                },
-            },
-            // 5. Return total count + paginated page in one DB round trip
-            {
-                $facet: {
-                    metadata: [{ $count: 'total' }],
-                    deliveries: [
-                        { $skip: skip },
-                        { $limit: limit },
-                        {
-                            $lookup: {
-                                from: 'restaurants', // Mongoose default collection name for 'Restaurant'
-                                localField: 'restaurantOrders.restaurant',
-                                foreignField: '_id',
-                                as: 'restaurantDoc',
-                                pipeline: [{ $project: { restaurantName: 1, address: 1 } }],
-                            },
-                        },
-                        {
-                            $project: {
-                                _id: 0,
-                                orderId: '$_id',
-                                restaurantOrderId: '$restaurantOrders._id',
-                                status: '$restaurantOrders.status',
-                                subtotal: '$restaurantOrders.subtotal',
-                                deliveryFee: {
-                                    $ifNull: ['$restaurantOrders.deliveryFee', DEFAULT_DELIVERY_FEE],
-                                },
-                                itemCount: {
-                                    $size: { $ifNull: ['$restaurantOrders.items', []] },
-                                },
-                                paymentMethod: 1,
-                                paymentStatus: 1,
-                                restaurant: { $arrayElemAt: ['$restaurantDoc', 0] },
-                                deliveryAddress: 1,
-                                deliveredAt: '$restaurantOrders.deliveredAt',
-                                orderCreatedAt: '$createdAt',
-                            },
-                        },
-                    ],
-                },
-            },
-        ]);
+                new: true,
+                runValidators: true
+            }
+        ).select("currentLocation lastLocationUpdatedAt availabilityStatus");
 
-        const totalItems = result?.metadata?.[0]?.total || 0;
-        const deliveries = result?.deliveries || [];
-        const totalPages = Math.ceil(totalItems / limit);
-
+        // 7. Return success response
         return res.status(200).json({
             success: true,
-            message: 'Delivery history fetched successfully.',
-            data: {
-                summary: {
-                    totalDeliveries: deliveryBoy.totalDeliveries,
-                    totalEarnings: deliveryBoy.totalEarnings,
-                },
-                pagination: {
-                    page,
-                    limit,
-                    totalItems,
-                    totalPages,
-                    hasNextPage: page < totalPages,
-                    hasPrevPage: page > 1,
-                },
-                deliveries,
-            },
+            message: "Delivery boy location updated successfully.",
+            deliveryBoy: updatedDeliveryBoy
         });
+
     } catch (error) {
-        console.error('Error in getDeliveryHistory:', error);
+        console.error("Update location error:", error);
+
         return res.status(500).json({
             success: false,
-            message: 'Internal server error while fetching delivery history.',
+            message: "Internal server error."
         });
     }
 };
 
-export {
-    registerDeliveryBoy,
-    getDeliveryBoyProfile,
-    toggleAvailability,
-    updateLocation,
-    acceptDeliveryOrder,
-    getActiveDelivery,
-    updateDeliveryStatus,
-    completeDelivery,
-    getDeliveryHistory
-}
+export const getDeliveryBoyOrders = async (req, res) => {
+    try {
+        // 1. Get authenticated user ID
+        const userId = req.user?._id;
+
+        if (!userId) {
+            return res.status(401).json({
+                success: false,
+                message: "Unauthorized user."
+            });
+        }
+
+        // 2. Find delivery boy profile
+        const deliveryBoy = await DeliveryBoy.findOne({ user: userId });
+
+        if (!deliveryBoy) {
+            return res.status(404).json({
+                success: false,
+                message: "Delivery boy not found in database."
+            });
+        }
+
+        // 3. Get pagination and filter parameters
+        const {
+            page = 1,
+            limit = 10,
+            status,
+            startDate,
+            endDate
+        } = req.query;
+
+        const pageNumber = Number(page);
+        const limitNumber = Number(limit);
+
+        // 4. Validate pagination
+        if (
+            !Number.isInteger(pageNumber) ||
+            !Number.isInteger(limitNumber) ||
+            pageNumber < 1 ||
+            limitNumber < 1 ||
+            limitNumber > 50
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid pagination parameters."
+            });
+        }
+
+        // 5. Build order query
+        const filter = {
+            deliveryBoy: deliveryBoy._id
+        };
+
+        if (status) {
+            if (typeof status !== "string" || !status.trim()) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid order status."
+                });
+            }
+
+            filter.status = status.trim();
+        }
+
+        // 6. Apply date filters
+        if (startDate || endDate) {
+            const dateFilter = {};
+
+            if (startDate) {
+                const start = new Date(startDate);
+
+                if (Number.isNaN(start.getTime())) {
+                    return res.status(400).json({
+                        success: false,
+                        message: "Invalid start date."
+                    });
+                }
+
+                dateFilter.$gte = start;
+            }
+
+            if (endDate) {
+                const end = new Date(endDate);
+
+                if (Number.isNaN(end.getTime())) {
+                    return res.status(400).json({
+                        success: false,
+                        message: "Invalid end date."
+                    });
+                }
+
+                dateFilter.$lte = end;
+            }
+
+            if (
+                dateFilter.$gte &&
+                dateFilter.$lte &&
+                dateFilter.$gte > dateFilter.$lte
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Start date cannot be after end date."
+                });
+            }
+
+            filter.createdAt = dateFilter;
+        }
+
+        // 7. Calculate pagination
+        const skip = (pageNumber - 1) * limitNumber;
+
+        // 8. Fetch orders and total count
+        const [orders, totalOrders] = await Promise.all([
+            Order.find(filter)
+                .sort({ createdAt: -1 })
+                .skip(skip)
+                .limit(limitNumber),
+
+            Order.countDocuments(filter)
+        ]);
+
+        // 9. Return response
+        return res.status(200).json({
+            success: true,
+            message: "Delivery boy orders fetched successfully.",
+            orders,
+            pagination: {
+                currentPage: pageNumber,
+                totalPages: Math.ceil(totalOrders / limitNumber),
+                totalOrders,
+                limit: limitNumber,
+                hasNextPage: pageNumber * limitNumber < totalOrders,
+                hasPreviousPage: pageNumber > 1
+            }
+        });
+
+    } catch (error) {
+        console.error("Get delivery boy orders error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Internal server error."
+        });
+    }
+};
+
+
 
