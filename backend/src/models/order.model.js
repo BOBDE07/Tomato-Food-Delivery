@@ -5,19 +5,39 @@ export const ORDER_STATUSES = [
     "confirmed",
     "preparing",
     "ready",
+    "out_for_delivery",
+    "delivered",
+    "cancelled",
+];
+
+export const RESTAURANT_ORDER_STATUSES = [
+    "placed",
+    "confirmed",
+    "preparing",
+    "ready",
+    "cancelled",
+];
+
+export const DELIVERY_STATUSES = [
+    "pending",
     "assigned",
     "reached_restaurant",
     "picked_up",
     "on_the_way",
     "reached_customer",
-    "out_for_delivery",
     "delivered",
     "cancelled",
 ];
 
 export const PAYMENT_METHODS = ["COD", "ONLINE"];
 
-export const PAYMENT_STATUSES = ["pending", "paid", "failed", "refunded"];
+export const PAYMENT_STATUSES = [
+    "pending",
+    "paid",
+    "failed",
+    "refunded",
+];
+
 
 const restaurantOrderItemSchema = new mongoose.Schema(
     {
@@ -33,12 +53,17 @@ const restaurantOrderItemSchema = new mongoose.Schema(
         },
         image: {
             type: String,
+            default: "",
             trim: true,
         },
-        price: {
+        priceInPaise: {
             type: Number,
             required: true,
             min: [0, "Item price cannot be negative"],
+            validate: {
+                validator: Number.isSafeInteger,
+                message: "Price must be a safe integer in paise",
+            },
         },
         quantity: {
             type: Number,
@@ -53,24 +78,31 @@ const restaurantOrderItemSchema = new mongoose.Schema(
     { _id: false }
 );
 
+
 const statusHistorySchema = new mongoose.Schema(
     {
         status: {
             type: String,
-            enum: ORDER_STATUSES,
             required: true,
         },
         updatedBy: {
             type: mongoose.Schema.Types.ObjectId,
             ref: "User",
+            default: null,
         },
         updatedAt: {
             type: Date,
             default: Date.now,
         },
+        note: {
+            type: String,
+            trim: true,
+            default: "",
+        },
     },
     { _id: false }
 );
+
 
 const restaurantOrderSchema = new mongoose.Schema(
     {
@@ -88,36 +120,21 @@ const restaurantOrderSchema = new mongoose.Schema(
             type: [restaurantOrderItemSchema],
             required: true,
             validate: {
-                validator: (items) => Array.isArray(items) && items.length > 0,
-                message: "A restaurant order must contain at least one item",
+                validator: (items) =>
+                    Array.isArray(items) && items.length > 0,
+                message: "Restaurant order must contain at least one item",
             },
         },
-        subTotal: {
+        subTotalInPaise: {
             type: Number,
             required: true,
             min: [0, "Subtotal cannot be negative"],
+            validate: Number.isSafeInteger,
         },
         status: {
             type: String,
-            enum: ORDER_STATUSES,
+            enum: RESTAURANT_ORDER_STATUSES,
             default: "placed",
-        },
-        deliveryPartner: {
-            type: mongoose.Schema.Types.ObjectId,
-            ref: "User",
-            default: null,
-        },
-        deliveryOtpHash: {
-            type: String,
-            select: false,
-        },
-        deliveryOtpExpiresAt: {
-            type: Date,
-            select: false,
-        },
-        deliveredAt: {
-            type: Date,
-            default: null,
         },
         statusHistory: {
             type: [statusHistorySchema],
@@ -126,6 +143,7 @@ const restaurantOrderSchema = new mongoose.Schema(
     },
     { timestamps: true }
 );
+
 
 const deliveryAddressSchema = new mongoose.Schema(
     {
@@ -142,24 +160,27 @@ const deliveryAddressSchema = new mongoose.Schema(
                 required: true,
             },
             coordinates: {
-                type: [Number], // [longitude, latitude]
+                type: [Number],
                 required: true,
                 validate: {
                     validator: (coords) =>
                         Array.isArray(coords) &&
                         coords.length === 2 &&
+                        Number.isFinite(coords[0]) &&
+                        Number.isFinite(coords[1]) &&
                         coords[0] >= -180 &&
                         coords[0] <= 180 &&
                         coords[1] >= -90 &&
                         coords[1] <= 90,
                     message:
-                        "Coordinates must be [longitude, latitude] within valid ranges",
+                        "Coordinates must be valid [longitude, latitude]",
                 },
             },
         },
     },
     { _id: false }
 );
+
 
 const orderSchema = new mongoose.Schema(
     {
@@ -168,6 +189,19 @@ const orderSchema = new mongoose.Schema(
             ref: "User",
             required: true,
         },
+
+        // Idempotency
+        idempotencyKey: {
+            type: String,
+            required: true,
+            trim: true,
+        },
+        requestHash: {
+            type: String,
+            required: true,
+        },
+
+        // Payment
         paymentMethod: {
             type: String,
             enum: PAYMENT_METHODS,
@@ -182,48 +216,129 @@ const orderSchema = new mongoose.Schema(
             type: String,
             default: null,
         },
+
+        // Delivery address snapshot
         deliveryAddress: {
             type: deliveryAddressSchema,
             required: true,
         },
-        deliveryFee: {
+
+        // Monetary values in paise
+        deliveryFeeInPaise: {
             type: Number,
             default: 0,
             min: [0, "Delivery fee cannot be negative"],
+            validate: Number.isSafeInteger,
         },
-        totalAmount: {
+        totalAmountInPaise: {
             type: Number,
             required: true,
             min: [0, "Total amount cannot be negative"],
+            validate: Number.isSafeInteger,
         },
+
+        // Restaurant orders
         restaurantOrders: {
             type: [restaurantOrderSchema],
             required: true,
             validate: {
                 validator: (orders) =>
                     Array.isArray(orders) && orders.length > 0,
-                message: "Order must include at least one restaurant order",
+                message: "Order must contain at least one restaurant order",
             },
+        },
+
+        // Overall order lifecycle
+        orderStatus: {
+            type: String,
+            enum: ORDER_STATUSES,
+            default: "placed",
+        },
+        statusHistory: {
+            type: [statusHistorySchema],
+            default: [{ status: "placed" }],
+        },
+
+        // Single delivery partner for the complete order
+        deliveryPartner: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "DeliveryBoy",
+            default: null,
+        },
+        deliveryStatus: {
+            type: String,
+            enum: DELIVERY_STATUSES,
+            default: "pending",
+        },
+
+        // Delivery OTP
+        deliveryOtpHash: {
+            type: String,
+            select: false,
+        },
+        deliveryOtpExpiresAt: {
+            type: Date,
+            select: false,
+        },
+
+        // Delivery timing
+        estimatedDeliveryTime: {
+            type: Date,
+            default: null,
+        },
+        deliveredAt: {
+            type: Date,
+            default: null,
+        },
+
+        // Cancellation
+        cancelledAt: {
+            type: Date,
+            default: null,
+        },
+        cancellationReason: {
+            type: String,
+            trim: true,
+            default: "",
         },
     },
     { timestamps: true }
 );
 
+
+// Customer order history
 orderSchema.index({ user: 1, createdAt: -1 });
 
+// Prevent duplicate order creation
+orderSchema.index(
+    { user: 1, idempotencyKey: 1 },
+    { unique: true }
+);
+
+// Restaurant order lookup
 orderSchema.index({
     "restaurantOrders.restaurant": 1,
     "restaurantOrders.status": 1,
     createdAt: -1,
 });
 
-orderSchema.index({ "restaurantOrders.owner": 1, createdAt: -1 });
-
+// Restaurant owner lookup
 orderSchema.index({
-    "restaurantOrders.deliveryPartner": 1,
-    "restaurantOrders.status": 1,
+    "restaurantOrders.owner": 1,
+    createdAt: -1,
 });
 
-orderSchema.index({ "deliveryAddress.location": "2dsphere" });
+// Delivery partner's active orders
+orderSchema.index({
+    deliveryPartner: 1,
+    deliveryStatus: 1,
+});
+
+// Delivery destination geospatial index
+orderSchema.index({
+    "deliveryAddress.location": "2dsphere",
+});
+
+
 
 export const Order = mongoose.model("Order", orderSchema);

@@ -1,33 +1,70 @@
+
 import express from "express";
-import { isAuth,  authorizeRoles } from "../middleware/auth.middleware.js";
+
 import {
-    placeOrder,
-    getUserOrder,
-    getUserOrderHistory,
-    getOwnerOrder,
-    getOwnerOrderHistory,
+    createOrder,
     getOrderById,
-    updateOrderStatus,
+    getMyOrders,
+    getRestaurantOrders,
+    getRestaurantOrderHistory,
+    updateRestaurantOrderStatus,
     cancelOrder,
+    getOrderStatus
 } from "../controllers/order.controller.js";
+
+import {
+    isAuth,
+    authorizeRoles
+} from "../middleware/auth.middleware.js";
 
 const orderRouter = express.Router();
 
-// Runs on EVERY route below — both customers and owners must be logged in
-orderRouter.use(isAuth);
 
-// Customer routes
-orderRouter.post("/", authorizeRoles("user"), placeOrder);
-orderRouter.get("/my-orders", authorizeRoles("user"), getUserOrder);
-orderRouter.get("/my-orders/history", authorizeRoles("user"), getUserOrderHistory);
+// Create a new order
+orderRouter.post("/", isAuth, createOrder);
 
-// Restaurant owner routes
-orderRouter.get("/owner-orders", authorizeRoles("owner"), getOwnerOrder);
-orderRouter.get("/owner-orders/history", authorizeRoles("owner"), getOwnerOrderHistory);
+// Get all orders of logged-in customer
+orderRouter.get("/my-orders", isAuth, getMyOrders);
 
-// Parameterized routes (keep below static routes)
-orderRouter.get("/:orderId", getOrderById);
-orderRouter.patch( "/:orderId/restaurant/:restaurantId/status", authorizeRoles("owner"), updateOrderStatus );
-orderRouter.patch( "/:orderId/restaurant/:restaurantId/cancel", authorizeRoles("user", "owner"), cancelOrder );
+// Get restaurant order history
+orderRouter.get(
+    "/restaurant/:restaurantId/history",
+    isAuth,
+    authorizeRoles("owner"),
+    getRestaurantOrderHistory
+);
+
+// Get all active orders for a restaurant
+orderRouter.get(
+    "/restaurant/:restaurantId",
+    isAuth,
+    authorizeRoles("owner"),
+    getRestaurantOrders
+);
+
+// Update restaurant order status
+orderRouter.patch(
+    "/:orderId/restaurant-orders/:restaurantOrderId/status",
+    isAuth,
+    authorizeRoles("owner"),
+    updateRestaurantOrderStatus
+);
+
+// Cancel an order
+orderRouter.patch(
+    "/:orderId/cancel",
+    isAuth,
+    cancelOrder
+);
+
+// Get order tracking status
+orderRouter.get(
+    "/:orderId/track",
+    isAuth,
+    getOrderStatus
+);
+
+// Get a particular order by ID
+orderRouter.get("/:orderId", isAuth, getOrderById);
 
 export default orderRouter;
