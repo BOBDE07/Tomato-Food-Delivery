@@ -1,6 +1,10 @@
 import mongoose from "mongoose";
 import { User } from "../models/user.model.js";
 import { DeliveryBoy } from "../models/deliveryBoy.model.js";
+import { Order , DELIVERY_STATUSES } from "../models/order.model.js";
+import { DeliveryOffer } from "../models/deliveryOffer.model.js";
+import { getIO } from "../config/socket.js";
+
 
 export const createDeliveryBoyProfile = async (req, res) => {
     try {
@@ -61,7 +65,7 @@ export const createDeliveryBoyProfile = async (req, res) => {
 
         vehicleType = vehicleType.trim().toLowerCase();
 
-        const allowedVehicles = [ "bike", "scooter", "bicycle", "ev" ];
+        const allowedVehicles = ["bike", "scooter", "bicycle", "ev"];
 
         if (!allowedVehicles.includes(vehicleType)) {
             return res.status(400).json({
@@ -415,7 +419,6 @@ export const updateDeliveryBoyProfile = async (req, res) => {
 
 export const updateAvailability = async (req, res) => {
     try {
-        // 1. Get authenticated user ID
         const userId = req.user?._id;
 
         if (!userId) {
@@ -425,25 +428,6 @@ export const updateAvailability = async (req, res) => {
             });
         }
 
-        // 2. Find delivery boy profile
-        const deliveryBoy = await DeliveryBoy.findOne({ user: userId });
-
-        if (!deliveryBoy) {
-            return res.status(404).json({
-                success: false,
-                message: "Delivery boy not found in database."
-            });
-        }
-
-        // 3. Check verification status
-        if (!deliveryBoy.isVerified) {
-            return res.status(403).json({
-                success: false,
-                message: "Your delivery boy profile is not verified."
-            });
-        }
-
-        // 4. Validate requested availability status
         const { availabilityStatus } = req.body;
 
         if (!["available", "offline"].includes(availabilityStatus)) {
@@ -453,45 +437,61 @@ export const updateAvailability = async (req, res) => {
             });
         }
 
-        // 5. Prevent status changes when an order is active
-        if (deliveryBoy.activeOrder) {
-            return res.status(409).json({
+        const deliveryBoy = await DeliveryBoy.findOne({ user: userId });
+
+        if (!deliveryBoy) {
+            return res.status(404).json({
                 success: false,
-                message: "You cannot change availability while an order is active."
+                message: "Delivery boy not found in database."
             });
         }
 
-        // 6. Check location before going online
+        if (!deliveryBoy.isVerified) {
+            return res.status(403).json({
+                success: false,
+                message: "Your delivery boy profile is not verified."
+            });
+        }
+
+        const now = new Date();
+        const locationCutoff = new Date(now.getTime() - 60 * 1000);
+
+        // Going online requires a recent location.
         if (availabilityStatus === "available") {
+            const locationTime = deliveryBoy.lastLocationUpdatedAt
+                ? new Date(deliveryBoy.lastLocationUpdatedAt)
+                : null;
+
             if (
                 !deliveryBoy.currentLocation ||
-                !deliveryBoy.lastLocationUpdatedAt
+                !locationTime ||
+                locationTime < locationCutoff ||
+                locationTime > now
             ) {
-                return res.status(400).json({
+                return res.status(409).json({
                     success: false,
                     message: "Please update your location before going online."
                 });
             }
-
-            const locationAge =
-                Date.now() - new Date(deliveryBoy.lastLocationUpdatedAt).getTime();
-
-            // Location must be updated within the last 60 seconds
-            if (
-                !Number.isFinite(locationAge) ||
-                locationAge < 0 ||
-                locationAge > 60 * 1000
-            ) {
-                return res.status(409).json({
-                    success: false,
-                    message: "Your location is outdated. Please update your location."
-                });
-            }
         }
 
-        // 7. Update availability
-        const updatedDeliveryBoy = await DeliveryBoy.findByIdAndUpdate(
-            deliveryBoy._id,
+        // Atomic update: dispatch cannot reserve this rider at the same time.
+        const filter = {
+            _id: deliveryBoy._id,
+            isVerified: true,
+            activeOrder: null
+        };
+
+        if (availabilityStatus === "available") {
+            filter.currentLocation = { $ne: null };
+            filter.lastLocationUpdatedAt = {
+                $gte: locationCutoff,
+                $lte: now
+            };
+        }
+
+        const updatedDeliveryBoy = await DeliveryBoy.findOneAndUpdate(
+            filter,
             {
                 $set: { availabilityStatus }
             },
@@ -499,7 +499,14 @@ export const updateAvailability = async (req, res) => {
                 new: true,
                 runValidators: true
             }
-        );
+        ).select("-__v");
+
+        if (!updatedDeliveryBoy) {
+            return res.status(409).json({
+                success: false,
+                message: "Your availability could not be updated. You may have an active order or your location may be outdated."
+            });
+        }
 
         return res.status(200).json({
             success: true,
@@ -520,7 +527,6 @@ export const updateAvailability = async (req, res) => {
 
 export const updateLocation = async (req, res) => {
     try {
-        // 1. Get authenticated user ID
         const userId = req.user?._id;
 
         if (!userId) {
@@ -530,17 +536,18 @@ export const updateLocation = async (req, res) => {
             });
         }
 
-        // 2. Find delivery boy
-        const deliveryBoy = await DeliveryBoy.findOne({ user: userId });
+        // Find authenticated delivery partner
+        const deliveryBoy = await DeliveryBoy.findOne({
+            user: userId
+        });
 
         if (!deliveryBoy) {
             return res.status(404).json({
                 success: false,
-                message: "Delivery boy not found in database."
+                message: "Delivery boy not found."
             });
         }
 
-        // 3. Check verification
         if (!deliveryBoy.isVerified) {
             return res.status(403).json({
                 success: false,
@@ -548,10 +555,9 @@ export const updateLocation = async (req, res) => {
             });
         }
 
-        // 4. Get coordinates from request body
+        // Validate GPS coordinates
         const { longitude, latitude } = req.body;
 
-        // 5. Validate coordinates
         if (
             typeof latitude !== "number" ||
             typeof longitude !== "number" ||
@@ -568,9 +574,9 @@ export const updateLocation = async (req, res) => {
             });
         }
 
-        // 6. Update location in MongoDB
-        const updatedDeliveryBoy = await DeliveryBoy.findOneAndUpdate(
-            { user: userId },
+        // Update location in MongoDB
+        const updatedDeliveryBoy = await DeliveryBoy.findByIdAndUpdate(
+            deliveryBoy._id,
             {
                 $set: {
                     currentLocation: {
@@ -584,9 +590,36 @@ export const updateLocation = async (req, res) => {
                 new: true,
                 runValidators: true
             }
-        ).select("currentLocation lastLocationUpdatedAt availabilityStatus");
+        ).select(
+            "currentLocation lastLocationUpdatedAt availabilityStatus activeOrder"
+        );
 
-        // 7. Return success response
+        // Broadcast location only for the currently assigned order
+        if (updatedDeliveryBoy.activeOrder) {
+            const order = await Order.findOne({
+                _id: updatedDeliveryBoy.activeOrder,
+                deliveryPartner: updatedDeliveryBoy._id,
+                orderStatus: { $ne: "cancelled" }
+            }).select("_id deliveryStatus");
+
+            if (order) {
+                const io = getIO();
+
+                io.to(`order:${order._id}`).emit(
+                    "rider:location:update",
+                    {
+                        orderId: order._id.toString(),
+                        deliveryBoyId: updatedDeliveryBoy._id.toString(),
+                        location: {
+                            latitude,
+                            longitude
+                        },
+                        timestamp: updatedDeliveryBoy.lastLocationUpdatedAt
+                    }
+                );
+            }
+        }
+
         return res.status(200).json({
             success: true,
             message: "Delivery boy location updated successfully.",
@@ -603,9 +636,9 @@ export const updateLocation = async (req, res) => {
     }
 };
 
+
 export const getDeliveryBoyOrders = async (req, res) => {
     try {
-        // 1. Get authenticated user ID
         const userId = req.user?._id;
 
         if (!userId) {
@@ -615,7 +648,6 @@ export const getDeliveryBoyOrders = async (req, res) => {
             });
         }
 
-        // 2. Find delivery boy profile
         const deliveryBoy = await DeliveryBoy.findOne({ user: userId });
 
         if (!deliveryBoy) {
@@ -625,7 +657,6 @@ export const getDeliveryBoyOrders = async (req, res) => {
             });
         }
 
-        // 3. Get pagination and filter parameters
         const {
             page = 1,
             limit = 10,
@@ -637,7 +668,6 @@ export const getDeliveryBoyOrders = async (req, res) => {
         const pageNumber = Number(page);
         const limitNumber = Number(limit);
 
-        // 4. Validate pagination
         if (
             !Number.isInteger(pageNumber) ||
             !Number.isInteger(limitNumber) ||
@@ -651,23 +681,25 @@ export const getDeliveryBoyOrders = async (req, res) => {
             });
         }
 
-        // 5. Build order query
+        // Use the actual fields from the Order model.
         const filter = {
-            deliveryBoy: deliveryBoy._id
+            deliveryPartner: deliveryBoy._id
         };
 
-        if (status) {
-            if (typeof status !== "string" || !status.trim()) {
+        if (status !== undefined) {
+            if (
+                typeof status !== "string" ||
+                !DELIVERY_STATUSES.includes(status.trim())
+            ) {
                 return res.status(400).json({
                     success: false,
-                    message: "Invalid order status."
+                    message: "Invalid delivery status."
                 });
             }
 
-            filter.status = status.trim();
+            filter.deliveryStatus = status.trim();
         }
 
-        // 6. Apply date filters
         if (startDate || endDate) {
             const dateFilter = {};
 
@@ -711,10 +743,8 @@ export const getDeliveryBoyOrders = async (req, res) => {
             filter.createdAt = dateFilter;
         }
 
-        // 7. Calculate pagination
         const skip = (pageNumber - 1) * limitNumber;
 
-        // 8. Fetch orders and total count
         const [orders, totalOrders] = await Promise.all([
             Order.find(filter)
                 .sort({ createdAt: -1 })
@@ -724,7 +754,6 @@ export const getDeliveryBoyOrders = async (req, res) => {
             Order.countDocuments(filter)
         ]);
 
-        // 9. Return response
         return res.status(200).json({
             success: true,
             message: "Delivery boy orders fetched successfully.",
@@ -745,6 +774,366 @@ export const getDeliveryBoyOrders = async (req, res) => {
         return res.status(500).json({
             success: false,
             message: "Internal server error."
+        });
+    }
+};
+
+export const acceptDeliveryOffer = async (req, res) => {
+    let reservedDeliveryBoy = false;
+    let assignedOrder = false;
+
+    let deliveryBoyId;
+    let orderId;
+    let offerId;
+
+    try {
+        const userId = req.user?.id || req.user?._id;
+        offerId = req.params.offerId;
+
+        if (!userId) {
+            return res.status(401).json({
+                success: false,
+                message: "Unauthorized user."
+            });
+        }
+
+        if (!mongoose.isValidObjectId(offerId)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid offer ID."
+            });
+        }
+
+        const deliveryBoy = await DeliveryBoy.findOne({
+            user: userId
+        });
+
+        if (!deliveryBoy) {
+            return res.status(404).json({
+                success: false,
+                message: "Delivery boy profile not found."
+            });
+        }
+
+        deliveryBoyId = deliveryBoy._id;
+
+        if (!deliveryBoy.isVerified) {
+            return res.status(403).json({
+                success: false,
+                message: "Your delivery partner account is not verified."
+            });
+        }
+
+        const offer = await DeliveryOffer.findById(offerId);
+
+        if (!offer) {
+            return res.status(404).json({
+                success: false,
+                message: "Delivery offer not found."
+            });
+        }
+
+        if (offer.deliveryBoy.toString() !== deliveryBoyId.toString()) {
+            return res.status(403).json({
+                success: false,
+                message: "This offer does not belong to you."
+            });
+        }
+
+        orderId = offer.order;
+
+        // Idempotent retry: the first request may have succeeded
+        // even if the client did not receive its response.
+        if (offer.status === "accepted") {
+            const alreadyAssignedOrder = await Order.findOne({
+                _id: orderId,
+                deliveryPartner: deliveryBoyId,
+                // deliveryStatus: "assigned"
+            });
+
+            if (alreadyAssignedOrder) {
+                return res.status(200).json({
+                    success: true,
+                    message: "This offer has already been accepted by you.",
+                    data: {
+                        order: alreadyAssignedOrder,
+                        offer
+                    }
+                });
+            }
+
+            return res.status(409).json({
+                success: false,
+                message: "This offer is no longer available."
+            });
+        }
+
+        if (offer.status !== "pending") {
+            return res.status(409).json({
+                success: false,
+                message: "This offer is no longer available."
+            });
+        }
+
+        const now = new Date();
+
+        if (!offer.expiresAt || new Date(offer.expiresAt) <= now) {
+            await DeliveryOffer.updateOne(
+                {
+                    _id: offerId,
+                    status: "pending"
+                },
+                {
+                    $set: { status: "expired" }
+                }
+            );
+
+            return res.status(410).json({
+                success: false,
+                message: "This offer has expired."
+            });
+        }
+
+        // Rider must be available and have a recent GPS location.
+        const locationCutoff = new Date(now.getTime() - 60 * 1000);
+
+        if (
+            deliveryBoy.availabilityStatus !== "available" ||
+            deliveryBoy.activeOrder ||
+            !deliveryBoy.currentLocation ||
+            !deliveryBoy.lastLocationUpdatedAt ||
+            new Date(deliveryBoy.lastLocationUpdatedAt) < locationCutoff ||
+            new Date(deliveryBoy.lastLocationUpdatedAt) > now
+        ) {
+            return res.status(409).json({
+                success: false,
+                message: "You must be available and have a recent location to accept this offer."
+            });
+        }
+
+        // Validate the parent order.
+        const order = await Order.findById(orderId);
+
+        if (!order) {
+            return res.status(404).json({
+                success: false,
+                message: "Order not found."
+            });
+        }
+
+        if (order.orderStatus === "cancelled") {
+            return res.status(409).json({
+                success: false,
+                message: "This order has been cancelled."
+            });
+        }
+
+        if (order.deliveryPartner || order.deliveryStatus !== "pending") {
+            return res.status(409).json({
+                success: false,
+                message: "This order has already been assigned."
+            });
+        }
+
+        if (
+            !order.restaurantOrders?.length ||
+            !order.restaurantOrders.every(
+                restaurantOrder => restaurantOrder.status === "confirmed"
+            )
+        ) {
+            return res.status(409).json({
+                success: false,
+                message: "All restaurants must confirm the order before delivery assignment."
+            });
+        }
+
+        // Online orders must be paid before dispatch.
+        if (
+            order.paymentMethod === "ONLINE" &&
+            order.paymentStatus !== "paid"
+        ) {
+            return res.status(409).json({
+                success: false,
+                message: "Payment has not been completed."
+            });
+        }
+
+        // 1. Atomically reserve the rider.
+        const reservedBoy = await DeliveryBoy.findOneAndUpdate(
+            {
+                _id: deliveryBoyId,
+                isVerified: true,
+                availabilityStatus: "available",
+                activeOrder: null,
+                currentLocation: { $ne: null },
+                lastLocationUpdatedAt: {
+                    $gte: locationCutoff,
+                    $lte: now
+                }
+            },
+            {
+                $set: {
+                    availabilityStatus: "busy",
+                    activeOrder: orderId
+                }
+            },
+            {
+                new: true
+            }
+        );
+
+        if (!reservedBoy) {
+            return res.status(409).json({
+                success: false,
+                message: "You are no longer available to accept this offer."
+            });
+        }
+
+        reservedDeliveryBoy = true;
+
+        // 2. Atomically assign the parent order.
+        const updatedOrder = await Order.findOneAndUpdate(
+            {
+                _id: orderId,
+                deliveryPartner: null,
+                deliveryStatus: "pending",
+                orderStatus: { $ne: "cancelled" },
+                "restaurantOrders.0": { $exists: true },
+                restaurantOrders: {
+                    $not: {
+                        $elemMatch: {
+                            status: { $ne: "confirmed" }
+                        }
+                    }
+                }
+            },
+            {
+                $set: {
+                    deliveryPartner: deliveryBoyId,
+                    deliveryStatus: "assigned",
+                    dispatchStatus: "assigned"
+                }
+            },
+            {
+                new: true
+            }
+        );
+
+        if (!updatedOrder) {
+            const error = new Error("Order assignment conflict.");
+            error.code = "ASSIGNMENT_CONFLICT";
+            throw error;
+        }
+
+        assignedOrder = true;
+
+        // 3. Accept this offer only if it is still pending and unexpired.
+        const acceptedOffer = await DeliveryOffer.findOneAndUpdate(
+            {
+                _id: offerId,
+                order: orderId,
+                deliveryBoy: deliveryBoyId,
+                status: "pending",
+                expiresAt: { $gt: new Date() }
+            },
+            {
+                $set: {
+                    status: "accepted",
+                    acceptedAt: new Date()
+                }
+            },
+            {
+                new: true
+            }
+        );
+
+        if (!acceptedOffer) {
+            const error = new Error("Offer acceptance conflict.");
+            error.code = "ASSIGNMENT_CONFLICT";
+            throw error;
+        }
+
+        // 4. Invalidate competing offers.
+        try {
+            await DeliveryOffer.updateMany(
+                {
+                    order: orderId,
+                    _id: { $ne: offerId },
+                    status: "pending"
+                },
+                {
+                    $set: {
+                        status: "expired"
+                    }
+                }
+            );
+        } catch (error) {
+            // Assignment succeeded. Log this for later reconciliation.
+            console.error(
+                "Could not invalidate competing offers:",
+                error.message
+            );
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Delivery offer accepted successfully.",
+            data: {
+                order: updatedOrder,
+                offer: acceptedOffer
+            }
+        });
+
+    } catch (error) {
+        console.error("Accept delivery offer error:", error);
+
+        // Compensating rollback if the rider was reserved but
+        // the complete assignment flow did not finish.
+        if (assignedOrder) {
+            await Order.updateOne(
+                {
+                    _id: orderId,
+                    deliveryPartner: deliveryBoyId
+                },
+                {
+                    $set: {
+                        deliveryPartner: null,
+                        deliveryStatus: "pending",
+                        dispatchStatus: "searching"
+                    }
+                }
+            ).catch(rollbackError => {
+                console.error("Order rollback failed:", rollbackError);
+            });
+        }
+
+        if (reservedDeliveryBoy) {
+            await DeliveryBoy.updateOne(
+                {
+                    _id: deliveryBoyId,
+                    activeOrder: orderId
+                },
+                {
+                    $set: {
+                        activeOrder: null,
+                        availabilityStatus: "available"
+                    }
+                }
+            ).catch(rollbackError => {
+                console.error("Delivery boy rollback failed:", rollbackError);
+            });
+        }
+
+        if (error.code === "ASSIGNMENT_CONFLICT") {
+            return res.status(409).json({
+                success: false,
+                message: "This offer or order was accepted by another request. Please refresh your offers."
+            });
+        }
+
+        return res.status(500).json({
+            success: false,
+            message: "Unable to accept delivery offer. Please try again."
         });
     }
 };

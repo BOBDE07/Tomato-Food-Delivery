@@ -52,9 +52,35 @@ const restaurantSchema = new mongoose.Schema(
         isDeleted: {
             type: Boolean,
             default: false,
+        },
+        location: {
+            type: {
+                type: String,
+                enum: ["Point"],
+                default: "Point"
+            },
+            coordinates: {
+                type: [Number],
+                validate: {
+                    validator: function (coordinates) {
+                        if (!coordinates) return true;
+
+                        return (
+                            coordinates.length === 2 &&
+                            coordinates[0] >= -180 &&
+                            coordinates[0] <= 180 &&
+                            coordinates[1] >= -90 &&
+                            coordinates[1] <= 90
+                        );
+                    },
+                    message: "Invalid restaurant coordinates."
+                }
+            }
         }
     },
     { timestamps: true }
 );
+
+restaurantSchema.index({ location: "2dsphere" });
 
 export const Restaurant = mongoose.model("Restaurant", restaurantSchema);

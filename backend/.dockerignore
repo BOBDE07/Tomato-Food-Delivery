@@ -1,0 +1,9 @@
+
+node_modules
+npm-debug.log
+.env
+.git
+.gitignore
+coverage
+.DS_Store
+public/temp

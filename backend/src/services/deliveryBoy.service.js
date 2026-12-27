@@ -1,9 +1,12 @@
+// src/services/deliveryBoy.service.js
 
 import { DeliveryBoy } from "../models/deliveryBoy.model.js";
 
 /**
- * Find verified and available delivery partners
+ * Find verified, available delivery partners
  * within a specified radius.
+ *
+ * Only riders with a recent location update are returned.
  *
  * @param {Number} longitude
  * @param {Number} latitude
@@ -27,10 +30,14 @@ export const getNearbyDeliveryBoys = async (
         throw new Error("Invalid location or search radius.");
     }
 
+    const now = new Date();
+    const locationCutoff = new Date(now.getTime() - 60 * 1000);
+
     const deliveryBoys = await DeliveryBoy.find({
         isVerified: true,
         availabilityStatus: "available",
         activeOrder: null,
+
         currentLocation: {
             $near: {
                 $geometry: {
@@ -40,8 +47,15 @@ export const getNearbyDeliveryBoys = async (
                 $maxDistance: radiusInMeters,
             },
         },
+
+        lastLocationUpdatedAt: {
+            $gte: locationCutoff,
+            $lte: now,
+        },
     })
-        .select("user vehicleType currentLocation rating totalDeliveries")
+        .select(
+            "user vehicleType currentLocation lastLocationUpdatedAt rating totalDeliveries"
+        )
         .populate("user", "fullName phone");
 
     return deliveryBoys;

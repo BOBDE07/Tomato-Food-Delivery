@@ -8,6 +8,7 @@ import {
     updateAvailability,
     updateLocation,
     getDeliveryBoyOrders,
+    acceptDeliveryOffer
 } from "../controllers/deliveryBoy.controller.js";
 
 import {
@@ -31,5 +32,10 @@ deliveryBoyRouter.patch("/location", updateLocation);
 
 // Delivery boy orders
 deliveryBoyRouter.get("/orders", getDeliveryBoyOrders);
+
+deliveryBoyRouter.post(
+    "/offers/:offerId/accept",
+    acceptDeliveryOffer
+);
 
 export default deliveryBoyRouter;

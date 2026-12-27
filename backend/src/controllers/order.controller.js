@@ -4,6 +4,7 @@ import crypto from "crypto";
 import { Order } from "../models/order.model.js";
 import { FoodItem } from "../models/foodItems.model.js";
 import { Restaurant } from "../models/restaurant.model.js";
+import { queueOrderForDispatch } from "../services/dispatch.service.js";
 
 const generateRequestHash = ({
     cartItems,
@@ -845,7 +846,7 @@ export const getRestaurantOrderHistory = async (req, res) => {
 
 export const updateRestaurantOrderStatus = async (req, res) => {
     try {
-        // 1. Extract data
+        // 1. Extract request data
         const { orderId, restaurantOrderId } = req.params;
         const { status } = req.body;
         const ownerId = req.user?._id;
@@ -854,23 +855,25 @@ export const updateRestaurantOrderStatus = async (req, res) => {
         if (!orderId || !restaurantOrderId) {
             return res.status(400).json({
                 success: false,
-                message: "Order ID and restaurant order ID are required."
+                message: "Order ID and restaurant order ID are required.",
             });
         }
 
         if (!ownerId) {
             return res.status(401).json({
                 success: false,
-                message: "Unauthorized. Please login first."
+                message: "Unauthorized. Please login first.",
             });
         }
 
-        if (!status) {
+        if (typeof status !== "string" || !status.trim()) {
             return res.status(400).json({
                 success: false,
-                message: "Order status is required."
+                message: "A valid order status is required.",
             });
         }
+
+        const newStatus = status.trim();
 
         // 3. Validate MongoDB IDs
         if (
@@ -879,7 +882,7 @@ export const updateRestaurantOrderStatus = async (req, res) => {
         ) {
             return res.status(400).json({
                 success: false,
-                message: "Invalid order ID or restaurant order ID."
+                message: "Invalid order ID or restaurant order ID.",
             });
         }
 
@@ -889,7 +892,14 @@ export const updateRestaurantOrderStatus = async (req, res) => {
         if (!order) {
             return res.status(404).json({
                 success: false,
-                message: "Order not found."
+                message: "Order not found.",
+            });
+        }
+
+        if (order.orderStatus === "cancelled") {
+            return res.status(400).json({
+                success: false,
+                message: "Cannot update a cancelled order.",
             });
         }
 
@@ -901,85 +911,209 @@ export const updateRestaurantOrderStatus = async (req, res) => {
         if (!restaurantOrder) {
             return res.status(404).json({
                 success: false,
-                message: "Restaurant order not found."
+                message: "Restaurant order not found.",
             });
         }
 
-        // 6. Find restaurant and verify ownership
-        const restaurant = await mongoose.model("Restaurant").findById(
-            restaurantOrder.restaurant
-        );
+        // 6. Verify restaurant ownership
+        const restaurant = await mongoose
+            .model("Restaurant")
+            .findById(restaurantOrder.restaurant)
+            .select("owner");
 
         if (!restaurant) {
             return res.status(404).json({
                 success: false,
-                message: "Restaurant not found."
+                message: "Restaurant not found.",
             });
         }
 
         if (!restaurant.owner) {
             return res.status(404).json({
                 success: false,
-                message: "Restaurant owner not found."
+                message: "Restaurant owner not found.",
             });
         }
 
         if (restaurant.owner.toString() !== ownerId.toString()) {
             return res.status(403).json({
                 success: false,
-                message: "You are not authorized to update this restaurant order."
+                message: "You are not authorized to update this restaurant order.",
             });
         }
 
-        // 7. Validate requested status
-        if (!Object.prototype.hasOwnProperty.call(
-            ALLOWED_TRANSITIONS,
-            status
-        )) {
+        // 7. Validate status transition
+        if (
+            !Object.prototype.hasOwnProperty.call(
+                ALLOWED_TRANSITIONS,
+                newStatus
+            )
+        ) {
             return res.status(400).json({
                 success: false,
-                message: "Invalid order status."
+                message: "Invalid order status.",
             });
         }
 
         const currentStatus = restaurantOrder.status;
-        const allowedNextStatuses = ALLOWED_TRANSITIONS[currentStatus] || [];
+        const allowedNextStatuses =
+            ALLOWED_TRANSITIONS[currentStatus] || [];
 
-        if (!allowedNextStatuses.includes(status)) {
+        if (!allowedNextStatuses.includes(newStatus)) {
             return res.status(400).json({
                 success: false,
-                message: `Cannot change order status from ${currentStatus} to ${status}.`
+                message: `Cannot change order status from ${currentStatus} to ${newStatus}.`,
             });
         }
 
-        // 8. Update status and history
-        restaurantOrder.status = status;
+        // 8. Atomically update the restaurant suborder.
+        // The current status in the filter prevents concurrent
+        // requests from applying the same transition twice.
+        const updateResult = await Order.updateOne(
+            {
+                _id: orderId,
+                orderStatus: { $ne: "cancelled" },
+                restaurantOrders: {
+                    $elemMatch: {
+                        _id: restaurantOrderId,
+                        owner: ownerId,
+                        status: currentStatus,
+                    },
+                },
+            },
+            {
+                $set: {
+                    "restaurantOrders.$[restaurantOrder].status": newStatus,
+                },
+                $push: {
+                    "restaurantOrders.$[restaurantOrder].statusHistory": {
+                        status: newStatus,
+                        updatedBy: ownerId,
+                        updatedAt: new Date(),
+                    },
+                },
+            },
+            {
+                arrayFilters: [
+                    {
+                        "restaurantOrder._id": restaurantOrderId,
+                        "restaurantOrder.status": currentStatus,
+                    },
+                ],
+                runValidators: true,
+            }
+        );
 
-        restaurantOrder.statusHistory.push({
-            status,
-            updatedBy: ownerId,
-            updatedAt: new Date()
-        });
+        if (updateResult.modifiedCount !== 1) {
+            return res.status(409).json({
+                success: false,
+                message: "The restaurant order was updated by another request. Please refresh and try again.",
+            });
+        }
 
-        // 9. Save order
-        await order.save();
+        // 9. Reload parent order after the atomic update
+        const updatedOrder = await Order.findById(orderId);
 
-        // 10. Return response
+        if (!updatedOrder) {
+            return res.status(404).json({
+                success: false,
+                message: "Order not found after update.",
+            });
+        }
+
+        const allRestaurantsConfirmed =
+            updatedOrder.restaurantOrders.length > 0 &&
+            updatedOrder.restaurantOrders.every(
+                (restaurantOrder) =>
+                    restaurantOrder.status === "confirmed"
+            );
+
+        // 10. Update parent order status when all restaurants confirm
+        if (
+            allRestaurantsConfirmed &&
+            updatedOrder.orderStatus === "placed"
+        ) {
+            await Order.updateOne(
+                {
+                    _id: orderId,
+                    orderStatus: "placed",
+                    restaurantOrders: {
+                        $not: {
+                            $elemMatch: {
+                                status: { $ne: "confirmed" },
+                            },
+                        },
+                    },
+                },
+                {
+                    $set: {
+                        orderStatus: "confirmed",
+                    },
+                    $push: {
+                        statusHistory: {
+                            status: "confirmed",
+                            updatedBy: null,
+                            updatedAt: new Date(),
+                            note: "All restaurant suborders confirmed.",
+                        },
+                    },
+                }
+            );
+        }
+
+        // 11. Queue dispatch when all restaurants confirm
+        let dispatchResult = {
+            queued: false,
+            reason: "Waiting for all restaurant suborders to be confirmed.",
+        };
+
+        if (allRestaurantsConfirmed) {
+            try {
+                dispatchResult = await queueOrderForDispatch(orderId);
+            } catch (dispatchError) {
+                // The restaurant status update has already succeeded.
+                // Do not tell the client the entire update failed.
+                console.error(
+                    "Dispatch queue error:",
+                    dispatchError.message
+                );
+
+                dispatchResult = {
+                    queued: false,
+                    reason: "Restaurant order was updated, but dispatch could not be queued.",
+                };
+            }
+        }
+
+        // 12. Get latest order state for response
+        const finalOrder = await Order.findById(orderId);
+
+        const finalRestaurantOrder = finalOrder.restaurantOrders.id(
+            restaurantOrderId
+        );
+
         return res.status(200).json({
             success: true,
-            message: `Restaurant order ${status} successfully.`,
-            restaurantOrder
+            message: `Restaurant order ${newStatus} successfully.`,
+            restaurantOrder: finalRestaurantOrder,
+            allRestaurantsConfirmed,
+            orderStatus: finalOrder.orderStatus,
+            dispatch: dispatchResult,
         });
 
     } catch (error) {
-        console.error("Update Restaurant Order Status Error:", error);
+        console.error(
+            "Update Restaurant Order Status Error:",
+            error
+        );
 
         return res.status(500).json({
             success: false,
-            message: "Internal server error while updating restaurant order status."
+            message: "Internal server error while updating restaurant order status.",
         });
     }
 };
+
 
 export const cancelOrder = async (req, res) => {
     try {

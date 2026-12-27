@@ -1,12 +1,12 @@
 import mongoose from "mongoose";
 import { Restaurant } from "../models/restaurant.model.js";
 import { FoodItem } from "../models/foodItems.model.js";
-import uploadOnCloudinary, {deleteFromCloudinary} from "../utils/cloudinary.util.js";
+import uploadOnCloudinary, { deleteFromCloudinary } from "../utils/cloudinary.util.js";
 
 
 const createRestaurant = async (req, res) => {
     try {
-        const { restaurantName, city, state, address, isOpen } = req.body;
+        const { restaurantName, city, state, address, isOpen, location } = req.body;
 
         // Validate required fields
         if (
@@ -17,7 +17,7 @@ const createRestaurant = async (req, res) => {
             isOpen === undefined
         ) {
             // console.log('Error while get info fron req.body: ' )
-            
+
             return res.status(400).json({
                 success: false,
                 message: "All fields are required."
@@ -32,8 +32,26 @@ const createRestaurant = async (req, res) => {
             });
         }
 
-        console.log("REQ FILE:", req.file);
-        console.log("FILE PATH:", req.file?.path);
+        const coordinates = location?.coordinates;
+
+        if (
+            !Array.isArray(coordinates) ||
+            coordinates.length !== 2 ||
+            !Number.isFinite(coordinates[0]) ||
+            !Number.isFinite(coordinates[1]) ||
+            coordinates[0] < -180 ||
+            coordinates[0] > 180 ||
+            coordinates[1] < -90 ||
+            coordinates[1] > 90
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "A valid restaurant location is required."
+            });
+        }
+
+        // console.log("REQ FILE:", req.file);
+        // console.log("FILE PATH:", req.file?.path);
 
         // Upload image to Cloudinary
         const restaurantImage = await uploadOnCloudinary(req.file.path);
@@ -54,7 +72,11 @@ const createRestaurant = async (req, res) => {
             city,
             state,
             address,
-            isOpen
+            isOpen,
+            location: {
+                type: "Point",
+                coordinates
+            }
         });
 
         return res.status(200).json({
@@ -106,10 +128,17 @@ const editRestaurant = async (req, res) => {
             });
         }
 
-        // 4. Get updated details
-        const { restaurantName, address, city, state } = req.body;
+        // 4. Extract updated details
+        const {
+            restaurantName,
+            address,
+            city,
+            state,
+            location,
+            isOpen
+        } = req.body;
 
-        // 5. Validate required fields
+        // 5. Validate text fields
         const fields = [restaurantName, address, city, state];
 
         if (
@@ -123,10 +152,62 @@ const editRestaurant = async (req, res) => {
             });
         }
 
-        // 6. Save old image public ID
+        // 6. Parse location
+        let parsedLocation;
+
+        try {
+            parsedLocation = typeof location === "string"
+                ? JSON.parse(location)
+                : location;
+        } catch {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid restaurant location format."
+            });
+        }
+
+        // 7. Validate coordinates
+        const coordinates = parsedLocation?.coordinates;
+
+        if (
+            !Array.isArray(coordinates) ||
+            coordinates.length !== 2 ||
+            !Number.isFinite(coordinates[0]) ||
+            !Number.isFinite(coordinates[1]) ||
+            coordinates[0] < -180 ||
+            coordinates[0] > 180 ||
+            coordinates[1] < -90 ||
+            coordinates[1] > 90
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "A valid restaurant location is required."
+            });
+        }
+
+        // 8. Validate isOpen if provided
+        let restaurantIsOpen;
+
+        if (isOpen !== undefined) {
+            if (
+                isOpen !== true &&
+                isOpen !== false &&
+                isOpen !== "true" &&
+                isOpen !== "false"
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid restaurant availability status."
+                });
+            }
+
+            restaurantIsOpen = isOpen === true || isOpen === "true";
+        }
+
+        // 9. Save old image public ID
         const oldImagePublicId = restaurant.restaurantImagePublicId;
 
-        // 7. Upload new image only if provided
+        // 10. Upload new image only if provided
         if (req.file) {
             const uploadedImage = await uploadOnCloudinary(req.file.path);
 
@@ -143,18 +224,27 @@ const editRestaurant = async (req, res) => {
             restaurant.restaurantImagePublicId = uploadedImage.public_id;
         }
 
-        // 8. Update restaurant details
+        // 11. Update restaurant details
         restaurant.restaurantName = restaurantName.trim();
         restaurant.address = address.trim();
         restaurant.city = city.trim();
         restaurant.state = state.trim();
 
-        // 9. Save updated restaurant
+        restaurant.location = {
+            type: "Point",
+            coordinates
+        };
+
+        if (restaurantIsOpen !== undefined) {
+            restaurant.isOpen = restaurantIsOpen;
+        }
+
+        // 12. Save updated restaurant
         await restaurant.save();
 
         databaseUpdated = true;
 
-        // 10. Delete old image after successful DB update
+        // 13. Delete old image after successful DB update
         if (req.file && oldImagePublicId) {
             try {
                 await deleteFromCloudinary(oldImagePublicId);
@@ -433,10 +523,12 @@ const getAllRestaurantByCity = async (req, res) => {
 };
 
 
+
 export {
     createRestaurant,
     editRestaurant,
     deleteRestaurant,
     getRestaurant,
-    getAllRestaurantByCity
+    getAllRestaurantByCity,
+    
 };

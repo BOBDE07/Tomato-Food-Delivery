@@ -271,6 +271,38 @@ const orderSchema = new mongoose.Schema(
             default: "pending",
         },
 
+        // Dispatch lifecycle
+        dispatchStatus: {
+            type: String,
+            enum: [
+                "not_started",
+                "queued",
+                "searching",
+                "assigned",
+                "failed",
+                "cancelled",
+            ],
+            default: "not_started",
+        },
+        dispatchAttempts: {
+            type: Number,
+            default: 0,
+            min: 0,
+        },
+        dispatchQueuedAt: {
+            type: Date,
+            default: null,
+        },
+        dispatchStartedAt: {
+            type: Date,
+            default: null,
+        },
+        dispatchError: {
+            type: String,
+            default: null,
+            trim: true,
+        },
+
         // Delivery OTP
         deliveryOtpHash: {
             type: String,
@@ -339,6 +371,9 @@ orderSchema.index({
     "deliveryAddress.location": "2dsphere",
 });
 
-
+orderSchema.index({
+    dispatchStatus: 1,
+    createdAt: 1,
+});
 
 export const Order = mongoose.model("Order", orderSchema);

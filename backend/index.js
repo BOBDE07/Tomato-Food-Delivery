@@ -9,17 +9,20 @@ import restaurantRouter from './src/routes/restaurant.route.js';
 import foodItemRouter from './src/routes/foodItems.route.js';
 import orderRouter from './src/routes/order.route.js';
 import deliveryBoyRouter from './src/routes/deliveryBoy.route.js';
+import { initSocket } from "./src/config/socket.js";
 
 connectDB() 
 const app = express() ;
 const PORT = process.env.PORT || 4000 ; 
 
-const httpServer = http.createServer(app) ;
-// initSocket(httpServer) ;
+const httpServer = http.createServer(app);
+
+initSocket(httpServer);
 
 httpServer.listen(PORT, () => {
-  console.log(`Server + Socket.io running on port ${PORT}`);
-}) ;
+    console.log(`Server + Socket.io running on port ${PORT}`);
+});
+
 
 // middleware 
 app.use(cookieParser() ) ;

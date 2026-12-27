@@ -171,6 +171,8 @@ deliveryBoySchema.index({ currentLocation: "2dsphere" });
 deliveryBoySchema.index({
     availabilityStatus: 1,
     isVerified: 1,
+    activeOrder: 1,
+    lastLocationUpdatedAt: 1,
 });
 
 export const DeliveryBoy = mongoose.model(
